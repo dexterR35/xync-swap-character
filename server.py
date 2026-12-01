@@ -24,7 +24,8 @@ from PIL import Image, ImageOps
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from engine import Engine, INPUT, OUTPUT, PORT, RUNTIME, URL, media_tool
+from engine import APP_MODELS, MODEL_DIR, Engine, INPUT, OUTPUT, PORT, RUNTIME, URL, check_models, media_tool
+from modelhub import ModelHub
 from workflow import (HISTORY, MASK_SETTINGS, MAX_FRAMES, MODELS, PROMPT, ROOT, WINDOWS,
                       build_workflow, estimate, sample_frames, validate_settings)
 
@@ -580,6 +581,28 @@ def stop_loop():
     raise web.GracefulExit()
 
 
+# "Download models": into the shared ComfyUI models folder. If a shared file exists with a different
+# size, Swap keeps it and downloads its own copy into .runtime/models (same rule as install.ps1).
+def model_target(entry):
+    shared = MODEL_DIR / entry["path"]
+    return APP_MODELS / entry["path"] if shared.is_file() and shared.stat().st_size != entry["size"] else shared
+
+
+MODEL_HUB = ModelHub(MODEL_DIR, [{**model, "size": model["bytes"]} for model in MODELS], target=model_target,
+                     present=lambda entry: Path(entry["path"]).name not in check_models())
+
+
+async def models_status(request):
+    return web.json_response(MODEL_HUB.status())
+
+
+async def models_download(request):
+    if request.remote not in ("127.0.0.1", "::1"):
+        raise web.HTTPForbidden(text="Only the server PC can download models.")
+    MODEL_HUB.start()
+    return web.json_response(MODEL_HUB.status())
+
+
 async def stop(request):
     asyncio.get_running_loop().call_later(0.2, stop_loop)
     return web.json_response({"stopping": True})
@@ -613,6 +636,7 @@ def create_app():
         web.get(r"/library/{name}/{asset:poster|source|reference|mask}", result_file),
         web.delete("/library/{name}", delete_result),
         web.post("/stop", stop),
+        web.get("/models", models_status), web.post("/models/download", models_download),
         web.static("/assets", ROOT / "web"),
     ])
     return app

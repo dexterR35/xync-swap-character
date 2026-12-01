@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/assets/style.css">
   <link rel="stylesheet" href="/assets/swap.css">
   <script defer src="/assets/components.js"></script>
+  <script defer src="/assets/models-button.js"></script>
   <script defer src="/assets/studio.js"></script>
 </head>
 <body>
@@ -21,6 +22,7 @@
       <button type="button" class="engine" id="engine-details" aria-label="Engine status">
         <span id="engine-light"></span><span id="engine" role="status">Starting engine…</span>
       </button>
+      <span data-xync-models></span>
       <button type="button" class="btn btn--ghost" id="about">About</button>
       <button type="button" class="btn btn--ghost" id="history-toggle" aria-pressed="true" aria-controls="history">
         <i data-icon="grid"></i>History

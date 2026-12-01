@@ -1,0 +1,12 @@
+/* Xync "Download models" button (loaded by models-button.js). */
+.xync-models { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 5px;
+  border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.04); color: #b9b5c6; font: inherit; font-size: 12px;
+  cursor: pointer; white-space: nowrap; overflow: hidden }
+.xync-models:hover:enabled { background: rgba(255,255,255,.08); color: #fff }
+.xync-models:disabled { cursor: default }
+.xync-models svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
+.xync-models--missing { background: #8b5cf6; border-color: #8b5cf6; color: #fff; font-weight: 650 }
+.xync-models--missing:hover:enabled { background: #9b73ff }
+.xync-models--busy { color: #fff; border-color: rgba(139,92,246,.6) }
+.xync-models--error { color: #ffb4b6; border-color: rgba(229,72,77,.6) }
+.xync-models-bar { position: absolute; left: 0; bottom: 0; height: 2px; background: #9b73ff; transition: width .4s }
