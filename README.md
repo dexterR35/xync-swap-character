@@ -14,6 +14,8 @@
 ![NVIDIA](https://img.shields.io/badge/NVIDIA-16%20GB%2B-76b900?style=flat-square&logo=nvidia&logoColor=white)
 ![Private](https://img.shields.io/badge/runs-100%25%20on%20your%20PC-2ea043?style=flat-square)
 
+![Xync-swap-character comparing the source video and the swapped result](docs/screenshots/swap-example.png)
+
 </div>
 
 ---
