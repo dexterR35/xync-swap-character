@@ -1,0 +1,20 @@
+:root {
+  --bg-0: #07070a;
+  --bg-1: #0c0c11;
+  --line-soft: rgba(255, 255, 255, .06);
+  --line-mid: rgba(255, 255, 255, .1);
+  --line-hi: rgba(255, 255, 255, .16);
+  --ink: #f2f0f7;
+  --ink-2: #b9b5c6;
+  --ink-3: #807b8f;
+  --violet: #a68bff;
+  --purple: #8b5cf6;
+  --purple-hi: #9b73ff;
+  --purple-soft: rgba(139, 92, 246, .16);
+  --danger: #e5484d;
+  --radius: 5px;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --sidebar-w: 300px;
+  --history-w: 380px;
+}
+

@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Xync-swap-character</title>
+  <link rel="icon" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/palette.css">
+  <link rel="stylesheet" href="/assets/style.css">
+  <link rel="stylesheet" href="/assets/swap.css">
+  <script defer src="/assets/components.js"></script>
+  <script defer src="/assets/studio.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"><i data-icon="x"></i></span>
+      <h1>Xync<em>-swap-character</em></h1>
+    </div>
+    <div class="top-actions">
+      <button type="button" class="engine" id="engine-details" aria-label="Engine status">
+        <span id="engine-light"></span><span id="engine" role="status">Starting engine…</span>
+      </button>
+      <button type="button" class="btn btn--ghost" id="about">About</button>
+      <button type="button" class="btn btn--ghost" id="history-toggle" aria-pressed="true" aria-controls="history">
+        <i data-icon="grid"></i>History
+      </button>
+    </div>
+  </header>
+
+  <main class="workbench">
+    <form class="settings" id="settings" aria-label="Swap settings">
+      <div class="fields">
+        <section class="card">
+          <h2 class="card-title">Source video</h2>
+          <input class="visually-hidden" type="file" id="video-file" accept=".mp4,.mov,.webm,.mkv">
+          <label class="source-button" for="video-file" data-upload="video">
+            <span class="source-thumb" aria-hidden="true"><i data-icon="plus"></i><img id="video-thumb" alt="" hidden></span>
+            <span><strong id="video-name">Choose a video</strong><small id="video-detail">MP4, MOV, WebM or MKV</small></span>
+          </label>
+          <p class="hint">Use one continuous shot. The person must be visible in the first frame.</p>
+        </section>
+
+        <section class="card">
+          <h2 class="card-title">Character</h2>
+          <input class="visually-hidden" type="file" id="image-file" accept=".png,.jpeg,.jpg,.webp">
+          <label class="source-button" for="image-file" data-upload="image">
+            <span class="source-thumb" aria-hidden="true"><i data-icon="plus"></i><img id="image-thumb" alt="" hidden></span>
+            <span><strong id="image-name">Choose a reference</strong><small id="image-detail">PNG, JPEG or WebP</small></span>
+          </label>
+          <p class="hint" id="reference-hint">Use one character with a clear face, hair and outfit.</p>
+        </section>
+
+        <section class="card">
+          <h2 class="card-title"><label for="subject">Who to replace</label></h2>
+          <input type="text" name="subject" id="subject" value="person" maxlength="120" required>
+          <p class="hint">Describe the person, e.g. “woman in the red jacket”.</p>
+          <div class="match-controls">
+            <select name="selection" id="selection" aria-label="Which match">
+              <option value="largest">Largest</option><option value="leftmost">Leftmost</option>
+              <option value="rightmost">Rightmost</option><option value="index">Match number</option>
+            </select>
+            <button type="button" class="btn" id="find" disabled><i data-icon="search"></i>Find person</button>
+          </div>
+          <label class="row-label" id="index-label" for="index" hidden>Match index <span>0 is the first match</span></label>
+          <input type="number" name="index" id="index" min="0" max="15" value="0" hidden>
+        </section>
+
+        <fieldset class="card">
+          <legend class="card-title">Quality</legend>
+          <div class="segments quality">
+            <label><input type="radio" name="resolution" value="480" checked><span><b>480 · Fast</b><small>Up to 0.5 MP</small></span></label>
+            <label><input type="radio" name="resolution" value="768"><span><b>768 · Best</b><small>Up to 1.0 MP</small></span></label>
+          </div>
+          <p class="hint" id="vram-hint" hidden>768 may run out of memory on this GPU.</p>
+          <label class="row-label" for="duration_seconds">Length (seconds) <span id="source-length"></span></label>
+          <input type="number" name="duration_seconds" id="duration_seconds" min="0" max="149.6" step=".1"
+            placeholder="Full clip" aria-describedby="length-help">
+          <p class="hint" id="length-help">Leave blank for the full clip.</p>
+        </fieldset>
+
+        <section class="card">
+          <h2 class="card-title"><label for="prompt">Prompt</label></h2>
+          <textarea name="prompt" id="prompt" maxlength="2000" rows="5" required>Replace the selected person in &lt;Video 1&gt; with the character in &lt;Picture 1&gt;. Keep the reference character's face, hair and clothing. Follow the source performance's pose, gaze, expression and movement. Preserve the scene and the other people.</textarea>
+          <details class="advanced" id="builder">
+            <summary>Prompt builder</summary>
+            <label class="row-label" for="build-subject">Person to replace</label><input id="build-subject" type="text" maxlength="120" placeholder="the man in the grey hoodie">
+            <label class="row-label" for="build-character">Character details</label><input id="build-character" type="text" maxlength="500" placeholder="silver bob, green eyes, red scarf">
+            <label class="row-label" for="build-keep">What to keep</label><input id="build-keep" type="text" maxlength="500" placeholder="Keep the coffee cup in her hand.">
+            <button type="button" class="btn" id="apply-prompt">Apply to prompt</button>
+          </details>
+          <label class="row-label" for="notes">Notes <span>Saved with the result</span></label>
+          <textarea name="notes" id="notes" maxlength="1000" rows="2"></textarea>
+        </section>
+
+        <details class="card advanced" id="advanced">
+          <summary class="card-title">Advanced</summary>
+          <label class="row-label" for="expansion_px">Mask growth <output for="expansion_px">64 px</output></label>
+          <input type="range" name="expansion_px" id="expansion_px" min="0" max="256" value="64">
+          <label class="row-label" for="threshold">Detection sensitivity <output for="threshold">0.35</output></label>
+          <input type="range" name="threshold" id="threshold" min=".1" max=".9" step=".01" value=".35">
+          <div class="paired">
+            <label class="row-label" for="window_frames">Window frames</label><label class="row-label" for="history_frames">History frames</label>
+            <select name="window_frames" id="window_frames"><option>124</option></select>
+            <select name="history_frames" id="history_frames"><option>18</option></select>
+          </div>
+          <label class="row-label" for="seed">Seed</label>
+          <div class="match-controls">
+            <input type="text" name="seed" id="seed" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20" placeholder="Random">
+            <button type="button" class="btn" id="roll" title="Roll a new seed" aria-label="Roll a new seed">⚄</button>
+          </div>
+          <label class="row-label" for="seed_mode">Seed mode</label>
+          <select name="seed_mode" id="seed_mode"><option value="fixed">Fixed</option><option value="increment">Increment per window</option></select>
+        </details>
+      </div>
+      <div class="submit">
+        <div class="submit-meta"><span id="target-size">No video selected</span><span id="windows">24 fps · MP4</span></div>
+        <button class="primary" type="submit" id="run" disabled>Swap character</button>
+        <div id="first-run" class="hint first-run" hidden><a href="https://huggingface.co/akatz-ai/MiniMax-H3-Character-Swap-LoRA/blob/main/LICENSE" target="_blank" rel="noopener">Model licence</a><button type="button" id="dismiss-licence" class="btn btn--ghost btn--icon" aria-label="Dismiss licence notice"><i data-icon="x"></i></button></div>
+      </div>
+    </form>
+
+    <section class="preview" aria-label="Video preview">
+      <div id="dropzone">
+        <label id="placeholder" for="video-file">
+          <span class="drop-icon" aria-hidden="true"><i data-icon="upload"></i></span>
+          <strong>Drop a source video</strong><small>or browse for an MP4, MOV, WebM or MKV</small>
+        </label>
+        <div id="viewport" hidden>
+          <div id="video-stage">
+            <video id="source-player" playsinline preload="metadata" aria-label="Source video"></video>
+            <video id="result-player" playsinline preload="metadata" aria-label="Swap result" hidden></video>
+            <img id="mask-image" alt="Selected person highlighted in green" draggable="false" hidden>
+            <div id="wipe-handle" hidden aria-hidden="true"><span><i data-icon="arrows"></i></span></div>
+            <div class="compare-tags" hidden><span>Result</span><span>Source</span></div>
+            <input id="wipe" type="range" min="0" max="100" value="50" aria-label="Comparison divider" hidden>
+          </div>
+        </div>
+        <div class="hud hud-top" id="preview-header">
+          <div class="chips">
+            <h2 class="monitor-title">Preview</h2>
+            <span class="chip" id="dimensions" hidden></span>
+          </div>
+          <a id="download" class="btn btn--outline" hidden download><i data-icon="download"></i>Download MP4</a>
+        </div>
+        <p id="status" class="chip status" role="status"></p>
+        <div class="hud hud-bottom" id="view-tools" hidden>
+          <div class="pill" id="mask-tools" aria-label="Mask sample frames" hidden></div>
+          <div class="pill transport" id="transport" aria-label="Video playback">
+            <button type="button" id="play" aria-label="Play">▶</button>
+            <button type="button" id="previous" title="Previous frame" aria-label="Previous frame">‹</button>
+            <button type="button" id="next" title="Next frame" aria-label="Next frame">›</button>
+            <input id="timeline" type="range" min="0" max="0" step=".001" value="0" aria-label="Playback position">
+            <output id="timecode">0.00 s / —</output>
+          </div>
+          <div class="view-row">
+            <div class="pill" id="view-modes" role="group" aria-label="Preview mode">
+              <button type="button" data-view="source" aria-pressed="true">Source</button>
+              <button type="button" data-view="mask" aria-pressed="false" disabled>Mask</button>
+              <button type="button" data-view="result" aria-pressed="false" disabled>Result</button>
+              <button type="button" data-view="compare" aria-pressed="false" disabled>Compare</button>
+            </div>
+            <div class="pill" id="zoom-tools" aria-label="Preview magnification">
+              <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+              <output id="zoom-level">Fit</output>
+              <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+              <span class="sep" aria-hidden="true"></span>
+              <button type="button" id="fit">Fit</button>
+              <button type="button" id="actual">1:1</button>
+            </div>
+          </div>
+        </div>
+        <section id="canvas-progress" class="generation" aria-labelledby="render-title" hidden>
+          <header class="generation-header">
+            <div class="generation-heading">
+              <span class="generation-light" aria-hidden="true"></span>
+              <div><h2 id="render-title">Creating video</h2><p id="render-stage" role="status"></p></div>
+            </div>
+            <button type="button" id="cancel" class="btn"><i data-icon="x"></i>Cancel</button>
+          </header>
+          <div class="generation-monitor">
+            <video id="render-source" muted loop playsinline preload="none" aria-label="Source video preview"></video>
+            <div class="generation-monitor-tools">
+              <span class="chip">Source preview</span>
+              <button type="button" id="render-play" class="btn btn--icon" title="Play source preview" aria-label="Play source preview">▶</button>
+            </div>
+          </div>
+          <div class="generation-timeline">
+            <div class="generation-summary">
+              <div><strong id="render-percent">0%</strong><span>Overall</span></div>
+              <span id="render-time"></span>
+            </div>
+            <progress id="render-bar" class="visually-hidden" max="100" value="0" aria-label="Overall job progress"></progress>
+            <div id="render-filmstrip" class="render-filmstrip" aria-hidden="true"><span></span></div>
+            <div class="generation-track-detail">
+              <span id="render-window"></span><span id="render-duration"></span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <aside id="history" class="history" aria-label="Queue and history">
+      <div class="history-head">
+        <div class="panel-tabs" role="group" aria-label="Job lists">
+          <button type="button" class="btn btn--ghost" id="queue-tab" aria-pressed="false">Queue <span id="queue-count">0</span></button>
+          <button type="button" class="btn btn--ghost" id="history-tab" aria-pressed="true">History</button>
+        </div>
+        <button type="button" class="btn btn--ghost btn--icon" id="refresh" title="Refresh history" aria-label="Refresh history"><i data-icon="refresh"></i></button>
+      </div>
+      <div class="history-scroll" id="queue-scroll" hidden><ul id="queue-list"></ul><p class="history-status" id="queue-empty">No active jobs.</p></div>
+      <div class="history-scroll" id="history-scroll">
+        <ul id="history-list"></ul>
+        <p id="history-status" class="history-status" role="status">Loading history…</p>
+        <button type="button" class="btn btn--ghost" id="load-more" hidden>Load more</button>
+      </div>
+    </aside>
+  </main>
+</body>
+</html>
+

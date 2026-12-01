@@ -1,0 +1,1 @@
+The API graph is adapted from [H3 Character Swap Relay V2](https://huggingface.co/akatz-ai/MiniMax-H3-Character-Swap-LoRA/blob/main/examples/H3-Character-Swap-Relay-V2.api.json) by Akatz Labs. The app builds job-specific graphs and uses the published Character Swap V1.5 filename. [Model license](https://huggingface.co/akatz-ai/MiniMax-H3-Character-Swap-LoRA/blob/main/LICENSE).
