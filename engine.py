@@ -74,7 +74,7 @@ class Engine:
     async def open(self):
         for folder in (INPUT, OUTPUT, RUNTIME / "user", RUNTIME / "temp", RUNTIME / "masks"):
             folder.mkdir(parents=True, exist_ok=True)
-        self.client = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12))
+        self.client = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))
         python = PORTABLE / "python_embeded" / "python.exe"
         if not python.is_file() or not (COMFY / "main.py").is_file() or not (RELAY / "__init__.py").is_file():
             self.error = "Install ComfyUI Portable and H3 Relay with Install.bat."
@@ -194,7 +194,12 @@ class Engine:
                             continue
                     else:
                         continue
-                history = (await self.request(f"/history/{prompt}")).get(prompt)
+                try:
+                    history = (await self.request(f"/history/{prompt}")).get(prompt)
+                except (TimeoutError, aiohttp.ClientConnectionError):
+                    # ComfyUI can stall HTTP while loading models; keep polling instead of failing the job.
+                    await asyncio.sleep(1)
+                    continue
                 if history:
                     return history
                 if job["state"] == "cancelling":

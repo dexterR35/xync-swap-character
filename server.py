@@ -610,6 +610,19 @@ async def stop(request):
 
 async def lifecycle(app):
     state = app[STATE]
+    loop = asyncio.get_running_loop()
+    default_handler = loop.get_exception_handler()
+
+    def quiet_resets(loop, context):
+        # Windows Proactor logs harmless WinError 10054 when a client (browser tab) drops a connection.
+        if isinstance(context.get("exception"), ConnectionResetError):
+            return
+        if default_handler:
+            default_handler(loop, context)
+        else:
+            loop.default_exception_handler(context)
+
+    loop.set_exception_handler(quiet_resets)
     await state["engine"].open()
     worker = asyncio.create_task(work(state))
     try:

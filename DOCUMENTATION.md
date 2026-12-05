@@ -10,6 +10,8 @@
 
 ---
 
+For the planned upgrades to saved shots, reference sets and multi-person edits, see the [Character Swap workflow design](docs/CHARACTER_SWAP_WORKFLOW.md).
+
 ## 1. What it does
 
 The user supplies three things:
