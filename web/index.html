@@ -51,6 +51,9 @@
             <span class="source-thumb" aria-hidden="true"><i data-icon="plus"></i><img id="video-thumb" alt="" hidden></span>
             <span><strong id="video-name">Choose a video</strong><small id="video-detail">MP4, MOV, WebM or MKV</small></span>
           </label>
+          <label class="row-label" for="timeline" id="playback-position" hidden>Preview position
+            <input id="timeline" type="range" min="0" max="0" step=".001" value="0" disabled>
+          </label>
           <div class="paired trim-fields">
             <label>Start (s)<input type="number" id="clip_start" name="clip_start" min="0" step="any" value="0"></label>
             <label>End (s)<input type="number" id="clip_end" name="clip_end" min="0" step="any" placeholder="End of video"></label>
@@ -68,6 +71,14 @@
             <span><strong id="image-name">Choose a reference</strong><small id="image-detail">PNG, JPEG or WebP</small></span>
           </label>
           <p class="hint" id="reference-hint">Add supporting images in Reference nodes.</p>
+          <details class="advanced">
+            <summary>Reference nodes</summary>
+            <div class="node-rail" id="node-rail"></div>
+            <div class="node-tools"><label for="node-role">Add reference</label>
+              <select id="node-role"><option>Character</option><option>Outfit</option><option>Prop</option><option>Location</option></select>
+              <button type="button" id="add-node">+ Image</button><input type="file" id="node-file" accept=".png,.jpg,.jpeg,.webp" multiple hidden>
+            </div>
+          </details>
           <button type="button" class="btn btn--outline" id="multi-start" disabled>Open character &amp; mask editor</button>
           <label id="project-picker" hidden>Saved multi-person projects
             <select id="source-projects"><option value="">Open a project…</option></select>
@@ -187,7 +198,6 @@
             <button type="button" id="play" aria-label="Play">▶</button>
             <button type="button" id="previous" title="Previous frame" aria-label="Previous frame">‹</button>
             <button type="button" id="next" title="Next frame" aria-label="Next frame">›</button>
-            <input id="timeline" type="range" min="0" max="0" step=".001" value="0" aria-label="Playback position">
             <output id="timecode">0.00 s / —</output>
           </div>
           <div class="view-row">
@@ -235,29 +245,6 @@
           </div>
         </section>
       </div>
-      <section class="shot-dock" aria-label="Shot controls">
-        <header><div class="dock-tabs" role="group" aria-label="Workspace panel">
-          <button type="button" id="timeline-tab" aria-pressed="true" aria-controls="range-panel">Timeline</button>
-          <button type="button" id="nodes-tab" aria-pressed="false" aria-controls="nodes-panel">Reference nodes</button>
-        </div><span class="dock-meta" id="dock-meta">24 FPS</span></header>
-        <div id="range-panel">
-          <div class="time-ruler" aria-hidden="true"><span>0.00 s</span><span id="ruler-mid">—</span><span id="ruler-end">—</span></div>
-          <div class="range-track"><span id="range-band"></span><i id="range-cursor"></i>
-            <input id="source-scrub" type="range" min="0" max="0" step="1" value="0" aria-label="Source timeline playhead" disabled>
-          </div>
-          <div class="range-trims">
-            <label>In <input id="trim-in" type="range" min="0" max="0" value="0" aria-label="In frame" disabled><output id="in-value">—</output></label>
-            <label>Out <input id="trim-out" type="range" min="0" max="0" value="0" aria-label="Exclusive out frame" disabled><output id="out-value">—</output></label>
-          </div>
-        </div>
-        <div id="nodes-panel" hidden>
-          <div class="node-rail" id="node-rail"></div>
-          <div class="node-tools"><label for="node-role">Add reference</label>
-            <select id="node-role"><option>Character</option><option>Outfit</option><option>Prop</option><option>Location</option></select>
-            <button type="button" id="add-node">+ Image</button><input type="file" id="node-file" accept=".png,.jpg,.jpeg,.webp" multiple hidden>
-          </div>
-        </div>
-      </section>
     </section>
 
     <aside id="history" class="history" aria-label="Queue and history">

@@ -67,41 +67,6 @@ function drawNodes() {
   $("node-rail").replaceChildren(primary, ...cards);
 }
 
-function updateRangeCursor() {
-  if (!source) return;
-  const time = mode === "mask" ? clipRange().start + (masks[maskSlot]?.frame || 0) / 24 :
-    mode === "source" ? sourcePlayer.currentTime : (result?.settings?.clip_start || 0) + resultPlayer.currentTime;
-  $("range-cursor").style.left = Math.min(100, 100 * time / source.duration) + "%";
-  $("source-scrub").value = Math.floor(time * 24);
-}
-
-function updateRangeDock() {
-  const duration = source?.duration || 0;
-  const total = Math.ceil(duration * 24 - 1e-7);
-  const {start, end, valid, frames} = clipRange();
-  for (const id of ["trim-in", "trim-out", "source-scrub"]) {
-    $(id).disabled = !total;
-    $(id).max = Math.max(0, id === "trim-out" ? total : total - 1);
-  }
-  $("trim-in").value = Math.round(start * 24);
-  $("trim-out").value = Math.round(end === duration ? total : end * 24);
-  $("ruler-mid").textContent = total ? formatSeconds(duration / 2) : "—";
-  $("ruler-end").textContent = total ? formatSeconds(duration) : "—";
-  $("in-value").textContent = total ? formatSeconds(start) : "—";
-  $("out-value").textContent = total ? formatSeconds(end) : "—";
-  $("dock-meta").textContent = valid ? frames + " FRAMES  /  24 FPS" : "24 FPS";
-  $("range-band").style.left = valid ? 100 * start / duration + "%" : "0";
-  $("range-band").style.width = valid ? 100 * (end - start) / duration + "%" : "0";
-  $("range-cursor").hidden = !total;
-  updateRangeCursor();
-}
-
-function seekSourceFrame(time) {
-  if (mode !== "source") setMode("source");
-  sourcePlayer.pause();
-  seek(time);
-}
-
 function updateSourceShelf(items, reset) {
   if (reset) shelfSources.clear();
   for (const {source: clip} of items) {
@@ -158,14 +123,6 @@ function setupWorkbench() {
     } catch (error) { showError(error); }
     finally { uploading.delete("variants"); $("variant-add").disabled = false; controls(); }
   };
-  for (const id of ["timeline", "nodes"]) {
-    $(id + "-tab").onclick = () => {
-      $("range-panel").hidden = id !== "timeline";
-      $("nodes-panel").hidden = id !== "nodes";
-      $("timeline-tab").setAttribute("aria-pressed", id === "timeline");
-      $("nodes-tab").setAttribute("aria-pressed", id === "nodes");
-    };
-  }
   $("add-node").onclick = () => $("node-file").click();
   $("node-file").onchange = async e => {
     const files = Array.from(e.target.files);
@@ -186,19 +143,5 @@ function setupWorkbench() {
     } catch (error) { showError(error); }
     finally { uploading.delete("nodes"); controls(); }
   };
-  $("source-scrub").oninput = e => seekSourceFrame(Number(e.target.value) / 24);
-  for (const side of ["in", "out"]) {
-    $("trim-" + side).oninput = e => {
-      const {start, end} = clipRange();
-      const frame = Number(e.target.value);
-      const last = frame === Number(e.target.max);
-      const field = $(side === "in" ? "clip_start" : "clip_end");
-      if (side === "in") field.value = Math.max(0, Math.min(frame, Math.floor(end * 24 + 1e-7) - 1)) / 24;
-      else field.value = last ? "" : Math.min(source.duration, Math.max(frame, Math.ceil(start * 24 - 1e-7) + 1) / 24);
-      field.dispatchEvent(new Event("input", {bubbles: true}));
-      seekSourceFrame(side === "in" ? Number(field.value) : Math.max(0, clipRange().end - 1 / 24));
-    };
-  }
   updateOperation();
-  updateRangeDock();
 }

@@ -4,7 +4,7 @@
 |---|---|
 | **Product** | Xync-swap-character, a local web app with per-person swap references, tracked mask repair and layered MP4 editing |
 | **Engine** | ComfyUI (portable) running MiniMax H3 Ref2VA + **H3 Character Swap LoRA V1.5** |
-| **Sibling app** | Xync-image-upscale (`D:\llm\upscale`) — same UI system, same server pattern, same security model |
+| **Sibling app** | Xync-image-upscale shares the UI system, server pattern, and security model. |
 | **Status** | Implementation and build reference. See README.md for launch instructions. |
 | **Upstream** | [akatz-ai/MiniMax-H3-Character-Swap-LoRA](https://huggingface.co/akatz-ai/MiniMax-H3-Character-Swap-LoRA) · [H3 Relay 2.0](https://github.com/akatz-ai/h3-relay) |
 
@@ -78,7 +78,7 @@ Copy `palette.css` and `components.js` from the upscaler unchanged. Keep one des
 
 ## 3. Models
 
-All paths are relative to `ComfyUI\models\`. Sizes and SHA-256 are from the upstream repositories. "This PC" was checked against `D:\llm\ComfyUI_windows_portable_nvidia\ComfyUI_windows_portable`.
+All paths are relative to `ComfyUI\models\`. Sizes and SHA-256 are from the upstream repositories. The last column records what was present in the development installation.
 
 | Role | File | Folder | Size | SHA-256 | This PC |
 |---|---|---|---|---|---|
@@ -459,4 +459,4 @@ Extends the upscaler installer:
 - Base weights: <https://huggingface.co/Comfy-Org/MiniMax-H3>
 - Turbo LoRA: <https://huggingface.co/lightx2v/Minimax-h3-Turbo>
 - SAM 3.1: <https://huggingface.co/Comfy-Org/sam3.1>
-- Local reference implementation: `D:\llm\upscale` (server pattern, UI system, installer)
+- Reference implementation for the server pattern, UI system, and installer is Xync-image-upscale.

@@ -113,7 +113,6 @@ function updateSettings() {
   document.querySelector('output[for="threshold"]').textContent = values.threshold.toFixed(2);
   if (masks.length && maskSignature !== signature()) setMasks([]);
   updateEstimate(values);
-  updateRangeDock();
   controls();
 }
 
@@ -350,7 +349,6 @@ function setMasks(samples) {
 
 function selectMask(index) {
   maskSlot = index;
-  updateRangeCursor();
   $("mask-image").src = masks[index].url;
   [...$("mask-tools").children].forEach((item, slot) => item.setAttribute("aria-pressed", slot === maskSlot));
 }
@@ -379,6 +377,7 @@ function updateModes() {
   $("placeholder").hidden = generating || Boolean(source);
   viewport.hidden = generating || !source;
   $("view-tools").hidden = generating || !source;
+  $("playback-position").hidden = generating || !source || mode === "mask";
   $("preview-header").hidden = generating;
   stage.dataset.view = mode;
   for (const item of modeButtons) {
@@ -495,11 +494,12 @@ function seek(time) {
 }
 
 function updateTransport() {
-  updateRangeCursor();
   if (mode === "mask") return;
   const player = clock();
-  $("timeline").max = Number.isFinite(player.duration) ? player.duration : 0;
-  $("timeline").value = player.currentTime || 0;
+  const timeline = $("timeline");
+  timeline.disabled = !Number.isFinite(player.duration);
+  timeline.max = timeline.disabled ? 0 : player.duration;
+  timeline.value = player.currentTime || 0;
   const duration = mode === "source" ? source?.duration : result?.result.duration;
   $("timecode").textContent = formatSeconds(player.currentTime) + " / " + formatSeconds(duration ?? player.duration);
   $("play").textContent = player.paused ? "▶" : "❚❚";
