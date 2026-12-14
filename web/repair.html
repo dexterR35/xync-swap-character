@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Repair timeline · Xync Swap</title>
+    <link rel="icon" href="/assets/favicon.svg" />
+    <link rel="stylesheet" href="/assets/palette.css" />
+    <link rel="stylesheet" href="/assets/repair.css" />
+    <script defer src="/assets/repair.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <a href="/" aria-label="Return to original swap">‹ Xync Swap</a>
+        <h1>Character editor</h1>
+      </div>
+      <div class="export">
+        <span id="base-name"></span><button id="place-range" class="accent" hidden>Place in parent sequence</button><a id="cut-editor" class="button" hidden>Edit video layers</a><a id="export" class="button accent" download hidden>Export swap MP4</a>
+      </div>
+    </header>
+    <p id="loading" role="status">Opening the timeline…</p>
+    <main id="editor" hidden>
+      <section class="work">
+        <div class="monitor">
+          <div class="toolbar">
+            <h2>Frame editor</h2>
+            <select id="view" aria-label="Monitor view">
+              <option value="timeline">Edited timeline</option>
+              <option value="clip" disabled>Generated range only</option>
+              <option value="source">Original source</option>
+              <option value="original">Original swap mask</option>
+              <option value="masks">Corrected masks</option>
+              <option value="review">Repair preview</option>
+            </select>
+          </div>
+          <div class="screen" id="screen">
+            <div id="picture">
+              <video id="player" playsinline preload="auto"></video
+              ><canvas id="canvas" aria-label="Mask correction canvas"></canvas>
+            </div>
+          </div>
+          <div class="transport">
+            <button id="prev" title="Previous frame" aria-label="Previous frame">‹</button
+            ><button id="play">Play</button
+            ><button id="next" title="Next frame" aria-label="Next frame">›</button
+            ><output id="time">0.00 s</output><span id="frame-num"></span>
+          </div>
+        </div>
+        <div class="timeline">
+          <div class="toolbar">
+            <h2>Generation range</h2>
+            <span id="total"></span>
+          </div>
+          <div id="rail">
+            <img id="filmstrip" alt="" />
+            <div id="segments"></div>
+            <div id="selection-band"></div>
+            <input id="scrub" type="range" min="0" max="0" step="1" value="0" aria-label="Scrub full video" />
+          </div>
+          <div id="ruler" aria-hidden="true"></div>
+          <div id="target-tracks" role="group" aria-label="Target correction tracks"></div>
+          <p class="hint">In frame and Out frame include both endpoints. Generation runs every replacement and removal target in that range. The generated clip opens separately from the full timeline.</p>
+          <div class="marks">
+            <label>In frame<input type="number" id="in-frame" min="1" step="1" /></label
+            ><label>Out frame<input type="number" id="out-frame" min="1" step="1" /></label>
+            <label>In (s)<input type="number" id="in" min="0" step="any" /></label
+            ><button id="mark-in">Set In here</button
+            ><label>Out (s)<input type="number" id="out" min="0" step="any" /></label
+            ><button id="mark-out">Set Out after frame</button><button id="one-frame">This frame only</button><button id="all-frames">Full range</button><small id="range"></small>
+          </div>
+        </div>
+        <section class="edits" id="clip-output" hidden>
+          <div class="toolbar"><h2>Generated clips</h2><select id="clip-choice" aria-label="Choose generated clip"></select></div>
+          <video id="clip-player" controls playsinline preload="metadata"></video>
+          <div class="actions"><a id="download-clip" class="button" download>Download clip</a><a id="use-clip" class="button">Use clip in sequence</a></div>
+          <div id="take" class="actions" hidden><button id="preview">Preview with context</button><button id="accept" class="accent">Apply latest clip to timeline</button></div>
+        </section>
+        <div class="edits">
+          <div class="toolbar">
+            <h2>Accepted repairs</h2>
+            <button id="undo">Undo last repair</button>
+          </div>
+          <div id="edit-list"></div>
+        </div>
+      </section>
+      <aside>
+        <section>
+          <div class="toolbar">
+            <h2>Target nodes</h2>
+            <button id="add">Add person</button>
+            <button id="add-object">Add object</button>
+          </div>
+          <div id="persons" role="group" aria-label="Tracked target nodes"></div>
+          <div id="person-fields">
+            <label
+              >Action
+              <select id="role">
+                <option value="replace">Replace</option>
+                <option value="protect">Protect</option>
+                <option value="remove">Remove with background fill</option>
+              </select></label
+            >
+            <label>Mask method<select id="mask-method"><option value="track">Track between corrections</option><option value="frames">Paint individual frames</option></select></label>
+            <label id="subject-label">What should SAM track?<input type="text" id="mask-subject" maxlength="100" placeholder="person"></label>
+            <small id="fill-hint" hidden>Uses nearby frames where the background is visible, then fills remaining holes from the edges. Preview moving or detailed backgrounds carefully.</small>
+            <div id="ref-row">
+              <img id="ref-thumb" alt="" /><label class="file-button"
+                >Add reference photos<input multiple
+                  type="file"
+                  id="ref-file"
+                  accept="image/png,image/jpeg,image/webp" /></label
+              ><small id="ref-name"></small>
+              <div id="reference-list" aria-label="Reference photos in prompt order"></div>
+              <label>Replacement prompt<textarea id="person-prompt" rows="3" maxlength="2000"></textarea></label>
+              <p class="hint">Each node has its own mask and photos. Refer to its images in order as &lt;Picture 1&gt;, &lt;Picture 2&gt; and so on.</p>
+            </div>
+            <details><summary>Mask settings</summary>
+            <div class="pair">
+              <label>Mask color<input type="color" id="color" /></label>
+              <label>Exclusion color<input type="color" id="neg-color" /></label>
+            </div>
+            <div class="pair">
+              <label>Selection growth (px)<input id="grow" type="number" min="0" max="256" value="4" /></label
+              ><button id="remove">Remove mask slot</button>
+            </div>
+            <label class="check"
+              ><input type="checkbox" id="use-original" />Start with original swap mask</label
+            >
+            <label id="saved-wrap" hidden>Starting mask<select id="saved-mask"></select></label>
+            <p class="hint" id="blend-help">Tracked replacements use the project's editing margin and soft edges. Red exclusion points also protect detected bystanders. Preview masks shows the full blend region.</p>
+            </details>
+          </div>
+        </section>
+        <section>
+          <div class="toolbar">
+            <h2>Correct a frame</h2>
+            <button id="original-mask">Load original mask</button>
+          </div>
+          <div id="tools" role="group" aria-label="Mask tools">
+            <button data-tool="positive">+ Include</button><button data-tool="negative">− Exclude</button
+            ><button data-tool="paint">Paint</button><button data-tool="erase">Erase</button>
+          </div>
+          <label id="size-wrap" hidden
+            >Brush radius <input type="range" min="1" max="15" value="3" id="size"
+          /></label>
+          <p class="hint" id="brush-help">
+            Click inside the person, then exclude unwanted areas. Paint or erase for precise edges. Add a
+            correction on another frame if the mask drifts.
+          </p>
+          <div class="actions">
+            <button id="undo-mark">Undo mark</button><button id="absent">Mark absent</button
+            ><button id="clear-key">Clear frame</button>
+          </div>
+          <div id="keys" aria-label="Correction frames"></div>
+          <button id="touch-up" hidden>Touch up this tracked mask</button>
+        </section>
+        <section>
+          <div class="actions">
+            <button id="track">Preview masks</button
+            ><button class="accent" id="generate">Generate repair</button>
+          </div>
+          <div id="status" role="status" aria-live="polite"></div>
+          <small id="engine-status" role="status"></small>
+          <progress id="progress" max="100" hidden></progress><button id="cancel" hidden>Cancel job</button>
+        </section>
+      </aside>
+    </main>
+  </body>
+</html>

@@ -6,6 +6,9 @@ a { color: var(--violet) }
 .engine span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .engine #engine-light { flex: none }
 .settings .card > .row-label { margin-top: 10px }
+#multi-start { width: 100%; margin-top: 7px; }
+#project-picker { display: block; margin-top: 9px; }
+#project-picker[hidden] { display: none; }
 .card :is(select, input[type="text"], textarea) {
   display: block; width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid var(--line-mid);
   border-radius: var(--radius); background: #14131c; color: var(--ink); font: inherit;
@@ -18,6 +21,18 @@ a { color: var(--violet) }
 .source-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover }
 .match-controls { display: flex; gap: 6px; margin-top: 7px }
 .match-controls button { flex: none }
+.trim-fields { margin-top: 10px; row-gap: 5px }
+.trim-fields label { min-width: 0 }
+.trim-fields input { display: block; width: 100%; margin-top: 4px }
+#pick-point { width: 100%; margin-top: 7px }
+#point-dialog { width: min(680px, 94vw); max-height: 92vh; overflow: auto; margin: auto; padding: 0; border: 1px solid var(--line-mid); border-radius: 10px; background: #17151e; color: var(--ink) }
+#point-dialog::backdrop { background: #080710bb }
+#point-dialog .modal-body { display: grid; gap: 10px }
+#point-stage { display: block; position: relative; justify-self: center; padding: 0; border: 0; background: #09090d; cursor: crosshair; overflow: hidden; max-width: 100% }
+#point-video { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none }
+#point-marker { position: absolute; width: 16px; height: 16px; border: 2px solid white; box-shadow: 0 0 0 2px #6b34c8; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none }
+#point-dialog label { display: flex; justify-content: space-between }
+#point-apply { justify-self: end }
 .segments.quality { grid-template-columns: repeat(2, minmax(0, 1fr)) }
 .advanced > summary { cursor: pointer; display: list-item; color: var(--ink-2) }
 .advanced:not(.card) { margin-top: 9px }
@@ -143,3 +158,4 @@ a { color: var(--violet) }
   .generation-monitor { margin-inline: 11px }
 }
 
+.editor-output-preview { display: block; width: 100%; max-height: 65vh; margin-bottom: 12px; background: #101014; }

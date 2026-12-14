@@ -8,17 +8,21 @@
   <link rel="stylesheet" href="/assets/palette.css">
   <link rel="stylesheet" href="/assets/style.css">
   <link rel="stylesheet" href="/assets/swap.css">
+  <link rel="stylesheet" href="/assets/workbench.css">
   <script defer src="/assets/components.js"></script>
   <script defer src="/assets/models-button.js"></script>
+  <script defer src="/assets/workbench.js"></script>
   <script defer src="/assets/studio.js"></script>
+  <script defer src="/assets/target.js"></script>
 </head>
 <body>
   <header class="top">
     <div class="brand">
       <span class="logo" aria-hidden="true"><i data-icon="x"></i></span>
-      <h1>Xync<em>-swap-character</em></h1>
+      <h1>Xync <em>Swap Studio</em></h1>
     </div>
     <div class="top-actions">
+      <a class="btn btn--ghost" href="/repair">Character editor</a>
       <button type="button" class="engine" id="engine-details" aria-label="Engine status">
         <span id="engine-light"></span><span id="engine" role="status">Starting engine…</span>
       </button>
@@ -33,6 +37,13 @@
   <main class="workbench">
     <form class="settings" id="settings" aria-label="Swap settings">
       <div class="fields">
+        <section class="setup-mode">
+          <label for="operation">Create video</label>
+          <select name="operation" id="operation">
+            <option value="character">Character swap</option><option value="object">Object swap</option><option value="motion">Motion transfer</option>
+          </select>
+          <p class="hint" id="operation-hint">Replace a tracked performer using a reference image.</p>
+        </section>
         <section class="card">
           <h2 class="card-title">Source video</h2>
           <input class="visually-hidden" type="file" id="video-file" accept=".mp4,.mov,.webm,.mkv">
@@ -40,32 +51,44 @@
             <span class="source-thumb" aria-hidden="true"><i data-icon="plus"></i><img id="video-thumb" alt="" hidden></span>
             <span><strong id="video-name">Choose a video</strong><small id="video-detail">MP4, MOV, WebM or MKV</small></span>
           </label>
-          <p class="hint">Use one continuous shot. The person must be visible in the first frame.</p>
+          <div class="paired trim-fields">
+            <label>Start (s)<input type="number" id="clip_start" name="clip_start" min="0" step="any" value="0"></label>
+            <label>End (s)<input type="number" id="clip_end" name="clip_end" min="0" step="any" placeholder="End of video"></label>
+            <button type="button" class="btn" id="mark-start">Set start here</button>
+            <button type="button" class="btn" id="mark-end">Set end here</button>
+          </div>
+          <p class="hint" id="range-info" aria-live="polite">Set a range to render only part of the video.</p>
         </section>
 
         <section class="card">
-          <h2 class="card-title">Character</h2>
+          <h2 class="card-title" id="reference-title">Character reference</h2>
           <input class="visually-hidden" type="file" id="image-file" accept=".png,.jpeg,.jpg,.webp">
           <label class="source-button" for="image-file" data-upload="image">
             <span class="source-thumb" aria-hidden="true"><i data-icon="plus"></i><img id="image-thumb" alt="" hidden></span>
             <span><strong id="image-name">Choose a reference</strong><small id="image-detail">PNG, JPEG or WebP</small></span>
           </label>
-          <p class="hint" id="reference-hint">Use one character with a clear face, hair and outfit.</p>
+          <p class="hint" id="reference-hint">Add supporting images in Reference nodes.</p>
+          <button type="button" class="btn btn--outline" id="multi-start" disabled>Open character &amp; mask editor</button>
+          <label id="project-picker" hidden>Saved multi-person projects
+            <select id="source-projects"><option value="">Open a project…</option></select>
+          </label>
         </section>
 
-        <section class="card">
-          <h2 class="card-title"><label for="subject">Who to replace</label></h2>
+        <section class="card" id="target-card">
+          <h2 class="card-title"><label for="subject">Tracking target</label></h2>
           <input type="text" name="subject" id="subject" value="person" maxlength="120" required>
-          <p class="hint">Describe the person, e.g. “woman in the red jacket”.</p>
+          <p class="hint" id="subject-hint">Describe the performer, for example “woman in the red jacket”.</p>
           <div class="match-controls">
             <select name="selection" id="selection" aria-label="Which match">
               <option value="largest">Largest</option><option value="leftmost">Leftmost</option>
               <option value="rightmost">Rightmost</option><option value="index">Match number</option>
+              <option value="point">Point on chosen frame</option>
             </select>
             <button type="button" class="btn" id="find" disabled><i data-icon="search"></i>Find person</button>
           </div>
           <label class="row-label" id="index-label" for="index" hidden>Match index <span>0 is the first match</span></label>
           <input type="number" name="index" id="index" min="0" max="15" value="0" hidden>
+          <button type="button" class="btn" id="pick-point" hidden>Choose frame and point</button>
         </section>
 
         <fieldset class="card">
@@ -75,10 +98,6 @@
             <label><input type="radio" name="resolution" value="768"><span><b>768 · Best</b><small>Up to 1.0 MP</small></span></label>
           </div>
           <p class="hint" id="vram-hint" hidden>768 may run out of memory on this GPU.</p>
-          <label class="row-label" for="duration_seconds">Length (seconds) <span id="source-length"></span></label>
-          <input type="number" name="duration_seconds" id="duration_seconds" min="0" max="149.6" step=".1"
-            placeholder="Full clip" aria-describedby="length-help">
-          <p class="hint" id="length-help">Leave blank for the full clip.</p>
         </fieldset>
 
         <section class="card">
@@ -116,6 +135,17 @@
         </details>
       </div>
       <div class="submit">
+        <p id="restart-studio" class="hint" hidden>Restart the local Swap app to enable the new generation settings.</p>
+        <label class="version-field" for="versions">Batch versions <select id="versions">
+          <option value="1">Single render</option><option value="2">2 versions</option><option value="3">3 versions</option>
+          <option value="4">4 versions</option><option value="6">6 versions</option><option value="8">8 versions</option>
+        </select></label>
+        <div id="variants-panel" hidden>
+          <button type="button" id="variant-add">Choose alternate images for V2 onward</button>
+          <input type="file" id="variant-file" accept=".png,.jpg,.jpeg,.webp" multiple hidden>
+          <div id="variant-list"></div>
+          <small>Each version gets a new seed. Empty slots use Picture 1.</small>
+        </div>
         <div class="submit-meta"><span id="target-size">No video selected</span><span id="windows">24 fps · MP4</span></div>
         <button class="primary" type="submit" id="run" disabled>Swap character</button>
         <div id="first-run" class="hint first-run" hidden><a href="https://huggingface.co/akatz-ai/MiniMax-H3-Character-Swap-LoRA/blob/main/LICENSE" target="_blank" rel="noopener">Model licence</a><button type="button" id="dismiss-licence" class="btn btn--ghost btn--icon" aria-label="Dismiss licence notice"><i data-icon="x"></i></button></div>
@@ -123,16 +153,20 @@
     </form>
 
     <section class="preview" aria-label="Video preview">
+      <header class="workspace-head"><h2>Shot workspace</h2><span id="workspace-operation">Character swap</span></header>
       <div id="dropzone">
-        <label id="placeholder" for="video-file">
+        <div id="placeholder">
+          <label for="video-file" class="empty-upload">
           <span class="drop-icon" aria-hidden="true"><i data-icon="upload"></i></span>
-          <strong>Drop a source video</strong><small>or browse for an MP4, MOV, WebM or MKV</small>
-        </label>
+          <strong>Choose your source footage</strong><small>Drop a clip here or browse files</small>
+          </label>
+          <section id="recent-sources" hidden><h3>Recent sources</h3><div id="source-shelf"></div></section>
+        </div>
         <div id="viewport" hidden>
           <div id="video-stage">
             <video id="source-player" playsinline preload="metadata" aria-label="Source video"></video>
             <video id="result-player" playsinline preload="metadata" aria-label="Swap result" hidden></video>
-            <img id="mask-image" alt="Selected person highlighted in green" draggable="false" hidden>
+            <img id="mask-image" alt="Tracked target mask preview" draggable="false" hidden>
             <div id="wipe-handle" hidden aria-hidden="true"><span><i data-icon="arrows"></i></span></div>
             <div class="compare-tags" hidden><span>Result</span><span>Source</span></div>
             <input id="wipe" type="range" min="0" max="100" value="50" aria-label="Comparison divider" hidden>
@@ -143,6 +177,7 @@
             <h2 class="monitor-title">Preview</h2>
             <span class="chip" id="dimensions" hidden></span>
           </div>
+          <a id="open-repair" class="btn btn--outline" hidden>Edit characters &amp; masks</a>
           <a id="download" class="btn btn--outline" hidden download><i data-icon="download"></i>Download MP4</a>
         </div>
         <p id="status" class="chip status" role="status"></p>
@@ -181,7 +216,7 @@
             <button type="button" id="cancel" class="btn"><i data-icon="x"></i>Cancel</button>
           </header>
           <div class="generation-monitor">
-            <video id="render-source" muted loop playsinline preload="none" aria-label="Source video preview"></video>
+            <video id="render-source" muted loop playsinline preload="metadata" aria-label="Selected source range"></video>
             <div class="generation-monitor-tools">
               <span class="chip">Source preview</span>
               <button type="button" id="render-play" class="btn btn--icon" title="Play source preview" aria-label="Play source preview">▶</button>
@@ -200,6 +235,29 @@
           </div>
         </section>
       </div>
+      <section class="shot-dock" aria-label="Shot controls">
+        <header><div class="dock-tabs" role="group" aria-label="Workspace panel">
+          <button type="button" id="timeline-tab" aria-pressed="true" aria-controls="range-panel">Timeline</button>
+          <button type="button" id="nodes-tab" aria-pressed="false" aria-controls="nodes-panel">Reference nodes</button>
+        </div><span class="dock-meta" id="dock-meta">24 FPS</span></header>
+        <div id="range-panel">
+          <div class="time-ruler" aria-hidden="true"><span>0.00 s</span><span id="ruler-mid">—</span><span id="ruler-end">—</span></div>
+          <div class="range-track"><span id="range-band"></span><i id="range-cursor"></i>
+            <input id="source-scrub" type="range" min="0" max="0" step="1" value="0" aria-label="Source timeline playhead" disabled>
+          </div>
+          <div class="range-trims">
+            <label>In <input id="trim-in" type="range" min="0" max="0" value="0" aria-label="In frame" disabled><output id="in-value">—</output></label>
+            <label>Out <input id="trim-out" type="range" min="0" max="0" value="0" aria-label="Exclusive out frame" disabled><output id="out-value">—</output></label>
+          </div>
+        </div>
+        <div id="nodes-panel" hidden>
+          <div class="node-rail" id="node-rail"></div>
+          <div class="node-tools"><label for="node-role">Add reference</label>
+            <select id="node-role"><option>Character</option><option>Outfit</option><option>Prop</option><option>Location</option></select>
+            <button type="button" id="add-node">+ Image</button><input type="file" id="node-file" accept=".png,.jpg,.jpeg,.webp" multiple hidden>
+          </div>
+        </div>
+      </section>
     </section>
 
     <aside id="history" class="history" aria-label="Queue and history">
@@ -218,6 +276,18 @@
       </div>
     </aside>
   </main>
+  <dialog id="point-dialog" aria-labelledby="point-title">
+    <header class="modal-head"><h2 id="point-title">Choose a target</h2><button class="btn" type="button" id="point-cancel">Close</button></header>
+    <div class="modal-body">
+      <p class="hint">Scrub to a clear frame, then click inside the target you want to replace.</p>
+      <button id="point-stage" type="button" aria-label="Select a point on the frame. Use arrow keys to adjust.">
+        <video id="point-video" muted playsinline preload="auto"></video><span id="point-marker" hidden></span>
+      </button>
+      <label for="point-frame">Source time <output id="point-time" for="point-frame"></output></label>
+      <input id="point-frame" type="range" min="0" max="0" step="1" value="0">
+      <button class="btn primary" type="button" id="point-apply" disabled>Use this point</button>
+    </div>
+  </dialog>
 </body>
 </html>
 

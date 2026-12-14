@@ -10,14 +10,15 @@ const renderSource = $("render-source");
 const viewport = $("viewport");
 const stage = $("video-stage");
 const modeButtons = [...document.querySelectorAll("[data-view]")].filter((node) => node.tagName === "BUTTON");
-const numeric = ["index", "duration_seconds", "threshold", "expansion_px", "window_frames", "history_frames"];
-const maskFields = ["resolution", "duration_seconds", "subject", "selection", "index", "threshold", "expansion_px"];
+const numeric = ["index", "clip_start", "threshold", "expansion_px", "window_frames", "history_frames"];
+const maskFields = ["resolution", "clip_start", "clip_end", "subject", "selection", "index", "threshold", "expansion_px", "anchor_frame", "point_x", "point_y"];
 const terminal = ["complete", "failed", "cancelled"];
 const originalPrompt = $("prompt").value;
 const uploadCount = {video: 0, image: 0};
 const uploading = new Set();
 
 let source, reference, result, masks = [], maskSignature = "";
+let targetPoint = null;
 let mode = "source", maskSlot = 0, zoom = 1, pan = {x: 0, y: 0}, fitScale = 1;
 let engine = {}, chosenQuality = false, busy = false, activeId, selectedJob;
 let renderSourceJob;
@@ -53,16 +54,31 @@ function showError(error) {
 function settings() {
   const data = Object.fromEntries(new FormData(form));
   for (const key of numeric) data[key] = Number($(key).value);
+  data.clip_end = $("clip_end").value === "" ? null : Number($("clip_end").value);
+  if (data.selection === "point" && targetPoint) Object.assign(data, targetPoint);
   if (data.selection !== "index") data.index = 0;
   data.subject = data.subject.trim();
+  data.reference_nodes = supportingNodes.map(({name, role}) => ({name, role}));
+  if (data.operation === "motion") {
+    data.selection = "largest";
+    data.subject = "person";
+  }
   return data;
 }
 
 function applySettings(values) {
   chosenQuality = true;
+  $("operation").value = values.operation || "character";
+  supportingNodes = (values.reference_nodes || []).map(node => ({...node}));
+  updateOperation();
+  $("clip_start").value = values.clip_start ?? 0;
+  const legacyEnd = values.duration_seconds ? Math.min(source?.duration ?? Infinity, Number($("clip_start").value) + values.duration_seconds) : "";
+  $("clip_end").value = values.clip_end ?? legacyEnd;
+  targetPoint = values.selection === "point" ? {point_x: values.point_x, point_y: values.point_y, anchor_frame: values.anchor_frame} : null;
   for (const [key, value] of Object.entries(values)) {
+    if (key === "clip_end" || key === "clip_start") continue;
     const field = form.elements.namedItem(key);
-    if (field) field.value = key === "duration_seconds" && !value ? "" : value;
+    if (field) field.value = value;
   }
   for (const id of ["build-subject", "build-character", "build-keep"]) $(id).value = "";
   updateSettings();
@@ -88,10 +104,16 @@ function updateSettings() {
   $("index").hidden = !useIndex;
   $("index-label").hidden = !useIndex;
   $("index").disabled = !useIndex;
+  $("pick-point").hidden = values.selection !== "point";
+  $("pick-point").textContent = targetPoint
+    ? "Change point · " + formatSeconds(values.clip_start + targetPoint.anchor_frame / 24) + " · "
+      + Math.round(100 * targetPoint.point_x) + "%, " + Math.round(100 * targetPoint.point_y) + "%"
+    : "Choose frame and point";
   document.querySelector('output[for="expansion_px"]').textContent = values.expansion_px + " px";
   document.querySelector('output[for="threshold"]').textContent = values.threshold.toFixed(2);
-  if (!result && masks.length && maskSignature !== signature()) setMasks([]);
+  if (masks.length && maskSignature !== signature()) setMasks([]);
   updateEstimate(values);
+  updateRangeDock();
   controls();
 }
 
@@ -116,20 +138,30 @@ function canvasSize({width, height}, resolution) {
   return best;
 }
 
+function clipRange(values = settings()) {
+  const start = values.clip_start;
+  const end = values.clip_end ?? source?.duration ?? 0;
+  const full = start === 0 && values.clip_end === null;
+  const frames = full ? Math.max(1, Math.round(end * 24)) : Math.floor((end - start) * 24 + 1e-7);
+  const valid = source && start >= 0 && start < end && end <= source.duration + 1e-6 && frames >= 1 && frames <= 3592;
+  return {start, end, frames, valid};
+}
+
 function updateEstimate(values) {
-  $("source-length").textContent = source ? "Source " + formatSeconds(source.duration) : "";
+  const {start, end, frames, valid} = clipRange(values);
+  $("range-info").textContent = !source ? "Set a range to render only part of the video."
+    : valid ? formatSeconds(start) + " – " + formatSeconds(end) + " · " + formatSeconds(frames / 24) + " selected"
+    : "Choose a range inside the source, at least one frame and up to 149.6 seconds.";
   if (!source) {
     $("target-size").textContent = "No video selected";
     $("windows").textContent = "24 fps · MP4";
     return;
   }
-  if (source.requires_trim && !values.duration_seconds) {
-    $("target-size").textContent = "Set a length of 149.6 s or less";
+  if (!valid) {
+    $("target-size").textContent = "Check the selected range";
     $("windows").textContent = "";
     return;
   }
-  let frames = Math.max(1, Math.round(source.duration * 24));
-  if (values.duration_seconds) frames = Math.min(frames, Math.max(1, Math.floor(values.duration_seconds * 24)));
   const [width, height] = canvasSize(source, values.resolution);
   const windows = 1 + Math.ceil(Math.max(0, frames - values.window_frames) /
     (values.window_frames - Number(Boolean(values.history_frames))));
@@ -138,11 +170,46 @@ function updateEstimate(values) {
 }
 
 function controls() {
-  const base = !busy && uploading.size === 0 && source && $("subject").value.trim()
-    && (!source.requires_trim || Number($("duration_seconds").value) > 0);
+  const valid = clipRange().valid;
+  const motion = $("operation").value === "motion";
+  const needsUpdate = engine.product && !engine.prompts && ($("operation").value !== "character"
+    || Number($("versions").value) > 1 || supportingNodes.length > 0);
+  $("restart-studio").hidden = !needsUpdate;
+  const base = !busy && uploading.size === 0 && valid && (motion || ($("subject").value.trim()
+    && ($("selection").value !== "point" || targetPoint)));
+  $("pick-point").disabled = !valid || uploading.has("video");
+  $("mark-start").disabled = $("mark-end").disabled = !source || uploading.has("video");
   $("find").disabled = !(base && engine.mask_ready);
-  $("run").disabled = !(base && reference && engine.ready);
+  const ready = engine.creation_ready?.[$("operation").value] ?? engine.ready;
+  $("run").disabled = needsUpdate || !(base && reference && ready);
+  $("add-node").disabled = uploading.has("nodes") || supportingNodes.length >= 8;
+  $("multi-start").disabled = needsUpdate || !source || !valid || uploading.size > 0 || openingProject;
 }
+
+let openingProject = false;
+$("multi-start").onclick = async () => {
+  if (openingProject || !source) return;
+  openingProject = true;
+  controls();
+  notify("Preparing your source clip for target selection…");
+  try {
+    const project = await post("/studio/projects", {...settings(), source:source.name, reference:reference?.name});
+    location.assign(project.url);
+  } catch (error) {
+    showError(error);
+  } finally {
+    openingProject = false;
+    controls();
+  }
+};
+$("source-projects").onchange = (e) => {
+  if (e.target.value) location.assign("/repair?base=" + encodeURIComponent(e.target.value));
+};
+request("/studio/projects").then((items) => {
+  const menu = $("source-projects");
+  for (const item of items) menu.add(new Option(item.title + " · " + new Date(item.created * 1000).toLocaleString(), item.name));
+  $("project-picker").hidden = !items.length;
+}).catch(showError);
 
 function setMedia(player, value) {
   if ((player.getAttribute("src") || "") === (value || "")) return;
@@ -163,6 +230,7 @@ function inputCard(kind, data, detail) {
 
 function setSource(data) {
   source = data;
+  $("clip_end").placeholder = data ? formatSeconds(data.duration) : "End of video";
   sourcePlayer.poster = data?.poster || "";
   setMedia(sourcePlayer, data?.url);
   const detail = data
@@ -179,7 +247,8 @@ function setReference(data) {
   inputCard("image", data, data ? data.width + "×" + data.height : "PNG, JPEG or WebP");
   $("reference-hint").textContent = data && Math.min(data.width, data.height) < 768
     ? "For a clearer reference, use at least 768 px on the short side."
-    : "Use one character with a clear face, hair and outfit.";
+    : "Add supporting images in Reference nodes.";
+  drawNodes();
   controls();
 }
 
@@ -197,6 +266,9 @@ async function upload(kind, file) {
     setResult(null);
     if (kind === "video") {
       setMasks([]);
+      $("clip_start").value = 0;
+      $("clip_end").value = "";
+      targetPoint = null;
       setSource(data);
     } else {
       setReference(data);
@@ -252,6 +324,8 @@ function setResult(record) {
   resultPlayer.poster = record ? videoUrl(record) + "/poster" : "";
   setMedia(resultPlayer, record && videoUrl(record));
   $("download").hidden = !record;
+  $("open-repair").hidden = !record;
+  if (record) $("open-repair").href = "/repair?base=" + encodeURIComponent(record.name);
   if (record) $("download").href = videoUrl(record) + "?download=1";
   for (const tile of $("history-list").querySelectorAll(".history-item")) {
     tile.classList.toggle("current", tile.dataset.name === record?.name);
@@ -264,7 +338,7 @@ function setMasks(samples) {
   maskSignature = signature();
   maskSlot = 0;
   $("mask-tools").replaceChildren(...samples.map((sample, index) => {
-    const control = button({label: formatSeconds(sample.frame / 24), title: "Mask at frame " + (sample.frame + 1),
+    const control = button({label: formatSeconds(Number($("clip_start").value) + sample.frame / 24), title: "Mask at excerpt frame " + (sample.frame + 1),
       pressed: index === 0, onClick: () => selectMask(index)});
     return control;
   }));
@@ -276,6 +350,7 @@ function setMasks(samples) {
 
 function selectMask(index) {
   maskSlot = index;
+  updateRangeCursor();
   $("mask-image").src = masks[index].url;
   [...$("mask-tools").children].forEach((item, slot) => item.setAttribute("aria-pressed", slot === maskSlot));
 }
@@ -286,7 +361,10 @@ function clock() {
 
 function setMode(next) {
   if ((["result", "compare"].includes(next) && !result) || (next === "mask" && !masks.length)) next = "source";
-  const time = clock().currentTime || 0;
+  const start = result?.settings?.clip_start || 0;
+  let time = clock().currentTime || 0;
+  if (mode === "source" && next !== "source") time = Math.max(0, time - start);
+  else if (mode !== "source" && next === "source") time += start;
   sourcePlayer.pause();
   resultPlayer.pause();
   mode = next;
@@ -411,12 +489,13 @@ function seek(time) {
   if (!Number.isFinite(player.duration)) return;
   player.currentTime = Math.max(0, Math.min(time, player.duration));
   if (mode === "compare" && Number.isFinite(sourcePlayer.duration)) {
-    sourcePlayer.currentTime = Math.min(player.currentTime, sourcePlayer.duration);
+    sourcePlayer.currentTime = Math.min((result?.settings?.clip_start || 0) + player.currentTime, sourcePlayer.duration);
   }
   updateTransport();
 }
 
 function updateTransport() {
+  updateRangeCursor();
   if (mode === "mask") return;
   const player = clock();
   $("timeline").max = Number.isFinite(player.duration) ? player.duration : 0;
@@ -437,7 +516,7 @@ async function togglePlay() {
   if (player.ended) seek(0);
   try {
     if (mode === "compare") {
-      sourcePlayer.currentTime = player.currentTime;
+      sourcePlayer.currentTime = (result?.settings?.clip_start || 0) + player.currentTime;
       await Promise.all([player.play(), sourcePlayer.play()]);
       requestAnimationFrame(syncCompare);
     } else {
@@ -454,8 +533,8 @@ async function togglePlay() {
 
 function syncCompare() {
   if (mode !== "compare" || resultPlayer.paused) return;
-  const drift = resultPlayer.currentTime - sourcePlayer.currentTime;
-  if (Math.abs(drift) > 0.075) sourcePlayer.currentTime = resultPlayer.currentTime;
+  const target = (result?.settings?.clip_start || 0) + resultPlayer.currentTime;
+  if (Math.abs(target - sourcePlayer.currentTime) > 0.075) sourcePlayer.currentTime = target;
   requestAnimationFrame(syncCompare);
 }
 
@@ -497,27 +576,33 @@ function rollSeed() {
 
 $("roll").onclick = rollSeed;
 $("apply-prompt").onclick = () => {
-  const who = $("build-subject").value.trim() || "the selected person";
+  const who = $("build-subject").value.trim() || ($("operation").value === "object" ? "the selected object" : "the selected person");
   const details = $("build-character").value.trim().replace(/[.!?]+$/, "");
   const keep = $("build-keep").value.trim();
-  $("prompt").value = originalPrompt.replace("the selected person", who).replace("<Picture 1>.",
-    "<Picture 1>." + (details ? " The character has " + details + "." : "")) + (keep ? " " + keep : "");
+  const template = engine.prompts?.[$("operation").value] || originalPrompt;
+  $("prompt").value = template.replace(/the selected (person|object)/, who).replace("<Picture 1>.",
+    "<Picture 1>." + (details ? " Reference details: " + details + "." : "")) + (keep ? " " + keep : "");
 };
 form.addEventListener("input", (event) => {
   if (event.target.name === "resolution") chosenQuality = true;
+  if (["clip_start", "clip_end", "resolution"].includes(event.target.name)) targetPoint = null;
   updateSettings();
 });
 
 async function startJob(kind) {
   if (!form.reportValidity() || busy) return;
   if (kind === "swap" && !$("seed").value) rollSeed();
-  const data = {...settings(), source: source.name, reference: reference?.name};
+  const versions = kind === "swap" ? Number($("versions").value) : 1;
+  const data = {...settings(), source: source.name, reference: reference?.name, versions};
+  if (versions > 1) data.variant_references = variantImages.slice(0, versions - 1).map(image => image.name);
   busy = true;
   controls();
   notify("Submitting…");
   try {
-    const job = await post(kind === "mask" ? "/mask" : "/jobs", data);
-    notify();
+    const response = await post(versions > 1 ? "/batches" : kind === "mask" ? "/mask" : "/jobs", data);
+    const job = versions > 1 ? response.items[0] : response;
+    notify(versions > 1 ? versions + " versions queued." : "");
+    if (versions > 1) { showHistory(true); setPanel(true); }
     selectJob(job, false);
     await loadQueue();
   } catch (error) {
@@ -545,8 +630,8 @@ function selectJob(job, restore = true) {
   if (restore) {
     setResult(null);
     setMasks([]);
-    applySettings(job.settings);
     setSource(job.source);
+    applySettings(job.settings);
     setReference(job.reference);
     setMode("source");
   }
@@ -563,7 +648,7 @@ function showJob(job) {
     if (job.state === "cancelled") notify("Job cancelled.");
     if (job.state === "complete") {
       if (job.kind === "mask") {
-        const jobSignature = JSON.stringify([job.source.name, ...maskFields.map((key) => job.settings[key])]);
+        const jobSignature = JSON.stringify([job.source.name, ...maskFields.map((key) => job.settings[key] ?? null)]);
         if (jobSignature !== signature()) {
           notify("Mask ready. Use Find person to check the current settings.");
           return;
@@ -594,14 +679,15 @@ function showJob(job) {
   if (renderSourceJob !== job.id) {
     renderSourceJob = job.id;
     previewPausedByUser = false;
-    renderSource.poster = job.source.poster;
+    renderSource.poster = job.settings.clip_start ? "" : job.source.poster;
     setMedia(renderSource, job.source.url);
+    if (renderSource.readyState >= 1) renderSource.currentTime = job.settings.clip_start || 0;
   }
   if (samplingStarted && !previewPausedByUser && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
     renderSource.play().catch(() => {});
   }
   if (job.state === "cancelling") renderSource.pause();
-  $("render-title").textContent = job.kind === "mask" ? "Finding the person" : "Creating video";
+  $("render-title").textContent = job.kind === "mask" ? "Finding target" : versionLabel(job) + "Creating video";
   $("cancel").disabled = job.state === "cancelling";
   $("render-stage").textContent = job.state === "queued"
     ? (job.ahead ? job.ahead + (job.ahead === 1 ? " job ahead" : " jobs ahead") : "Waiting for engine")
@@ -622,6 +708,14 @@ function updateRenderPlayback() {
   $("render-play").title = label;
   $("render-play").setAttribute("aria-label", label);
 }
+
+function keepRenderPreviewInRange() {
+  if (!selectedJob || renderSource.readyState < 1 || renderSource.seeking) return;
+  const start = selectedJob.settings.clip_start || 0;
+  const end = start + selectedJob.estimate.frames / 24;
+  if (renderSource.currentTime < start || renderSource.currentTime >= end) renderSource.currentTime = start;
+}
+for (const event of ["loadedmetadata", "play", "timeupdate"]) renderSource.addEventListener(event, keepRenderPreviewInRange);
 
 for (const event of ["play", "pause", "emptied"]) renderSource.addEventListener(event, updateRenderPlayback);
 $("render-play").onclick = async () => {
@@ -674,10 +768,11 @@ async function loadQueue() {
     $("queue-empty").hidden = Boolean(items.length);
     const snapshot = JSON.stringify(items.map(({id, phase, state}) => [id, phase, state]));
     if (snapshot === observedQueue) return;
+    if (observedQueue && JSON.parse(observedQueue).some(([id]) => !items.some(job => job.id === id))) loadHistory(true);
     observedQueue = snapshot;
     $("queue-list").replaceChildren(...items.map((job) => el("li", {},
-      button({label: job.source.original_name + " · " + job.phase, title: job.kind === "mask" ? "Open mask job" : "Open swap job",
-        onClick: () => { notify(); selectJob(job); }}),
+      button({label: versionLabel(job) + job.source.original_name + " · " + job.phase, title: job.kind === "mask" ? "Open mask job" : "Open swap job",
+        onClick: () => { if (job.kind === "repair") location.href = "/repair?base=" + encodeURIComponent(job.base); else { notify(); selectJob(job); } }}),
       button({icon: "x", variant: "ghost icon", title: "Cancel job", disabled: job.state === "cancelling",
         onClick: () => cancelJob(job.id)}),
     )));
@@ -687,10 +782,20 @@ async function loadQueue() {
 }
 
 function openResult(item) {
+  if (item.kind) {
+    const url = videoUrl(item);
+    const preview = el("video", {class: "editor-output-preview", controls: true, playsinline: true, src: url});
+    const dialog = modal({title: item.kind + " · " + item.source.original_name, wide: true, onClose: () => preview.pause()});
+    const route = item.kind === "Sequence" ? "/cut" : "/repair";
+    dialog.body.append(preview, el("a", {class: "btn btn--primary", href: url + "?download=1", download: item.name, text: "Download MP4"}),
+      el("a", {class: "btn btn--outline", href: route + "?base=" + encodeURIComponent(item.project) +
+        (item.take ? "&clip=" + encodeURIComponent(item.take) : ""), text: "Open project"}));
+    return;
+  }
   clearSelection();
   setResult(item);
-  applySettings(item.settings);
   setSource(item.source);
+  applySettings(item.settings);
   setReference(item.reference);
   setMasks(item.masks);
   setMode("result");
@@ -700,6 +805,7 @@ function openResult(item) {
 
 function historyTile(item) {
   const url = videoUrl(item);
+  const title = versionLabel(item) + (item.kind ? item.kind + " · " : "") + item.source.original_name;
   const poster = el("img", {src: url + "/poster", alt: "", loading: "lazy", onLoad: (event) => event.target.classList.add("loaded")});
   if (poster.complete) poster.classList.add("loaded");
   const video = el("video", {hidden: true, muted: true, loop: true, playsinline: true, "aria-hidden": "true", preload: "none"});
@@ -707,7 +813,7 @@ function historyTile(item) {
   let hover;
   const open = el("button", {
     type: "button", class: "history-item" + (result?.name === item.name ? " current" : ""),
-    title: item.source.original_name, dataset: {name: item.name}, "aria-label": "Open result for " + item.source.original_name,
+    title, dataset: {name: item.name}, "aria-label": "Open " + title,
     onClick: () => openResult(item),
     onPointerenter: (event) => {
       if (event.pointerType === "touch") return;
@@ -730,7 +836,7 @@ function historyTile(item) {
   const frame = el("div", {class: "history-frame"}, open);
   frame.append(button({icon: "trash", variant: "ghost icon danger", class: "btn history-delete btn--ghost btn--icon btn--danger",
     title: "Delete " + item.name, onClick: async () => {
-      if (!await confirm(frame, {message: "Delete this swap permanently?", danger: true})) return;
+      if (!await confirm(frame, {message: item.kind ? "Delete this MP4 from History and the output folder?" : "Delete this swap and its repair timeline permanently?", danger: true})) return;
       try {
         await request(url, {method: "DELETE"});
         if (result?.name === item.name) {
@@ -743,7 +849,7 @@ function historyTile(item) {
         await loadHistory(true);
       } catch (error) { showError(error); }
     }}));
-  return el("li", {}, frame, el("span", {class: "history-cap", text: item.source.original_name}));
+  return el("li", {}, frame, el("span", {class: "history-cap", text: title}));
 }
 
 async function loadHistory(reset = false) {
@@ -757,6 +863,7 @@ async function loadHistory(reset = false) {
   try {
     const data = await request("/library?offset=" + offset);
     if (generation !== libraryGeneration) return;
+    updateSourceShelf(data.items, reset);
     const items = data.items.map(historyTile);
     if (reset) $("history-list").replaceChildren(...items);
     else $("history-list").append(...items);
@@ -822,7 +929,11 @@ function setOptions(id, choices) {
 
 async function loadEngine() {
   try {
-    engine = await request("/status");
+    const status = await request("/status");
+    if (!engine.prompts && status.prompts && $("prompt").value === originalPrompt) {
+      $("prompt").value = status.prompts[$("operation").value];
+    }
+    engine = status;
     $("engine").textContent = engine.message;
     $("engine-light").classList.toggle("ready", engine.ready);
     $("vram-hint").hidden = !engine.vram_bytes || engine.vram_bytes >= 20 * 1024**3;
@@ -849,7 +960,10 @@ async function init() {
   }
 }
 
+setupWorkbench();
 init();
+window.addEventListener("pageshow", e => { if (e.persisted) loadHistory(true); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadHistory(true); });
 setInterval(loadEngine, 5500);
 setInterval(loadQueue, 2300);
 setInterval(pollSelected, 1000);

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Product** | Xync-swap-character: a local web app that replaces one person in a video with a character from a reference image |
+| **Product** | Xync-swap-character, a local web app with per-person swap references, tracked mask repair and layered MP4 editing |
 | **Engine** | ComfyUI (portable) running MiniMax H3 Ref2VA + **H3 Character Swap LoRA V1.5** |
 | **Sibling app** | Xync-image-upscale (`D:\llm\upscale`) — same UI system, same server pattern, same security model |
 | **Status** | Implementation and build reference. See README.md for launch instructions. |
@@ -10,7 +10,7 @@
 
 ---
 
-For the planned upgrades to saved shots, reference sets and multi-person edits, see the [Character Swap workflow design](docs/CHARACTER_SWAP_WORKFLOW.md).
+The [README](README.md) covers the shipped multi-person editor and video layers. The [Character Swap workflow design](docs/CHARACTER_SWAP_WORKFLOW.md) records the broader engine proposal.
 
 ## 1. What it does
 
@@ -137,9 +137,9 @@ This is the H3 Relay 2.0 Character Swap API graph, which the app builds in `work
 | 1 | Load models | `UNETLoader` → `MiniMaxH3SigmaShift` → `ModelAttentionBackend` → `LoraLoaderModelOnly` (Turbo) → `LoraLoaderModelOnly` (Swap V1.5) | Base + sigma shift + attention backend + both LoRAs at 1.0 |
 | 2 | Text encoder | `CLIPLoader` (type `minimax`) → `SelectCLIPDevice` → `H3RelayTextMemory` | Qwen3-VL encoder; Text Memory frees the VAEs while it encodes |
 | 3 | VAEs | `VAELoader` ×2 | Video VAE fp16 and audio VAE fp32 |
-| 4 | Prepare source | `LoadVideo` → `H3RelayPrepareSource` → `GetImageSize` | Normalise to **24 fps**, resize to the pixel budget on a **32-px grid** (centre crop, never stretch), extract audio (silence if none) |
-| 5 | Find the person | `CheckpointLoaderSimple` (SAM 3.1) → `CLIPTextEncode` (subject) → `ImageFromBatch` (frame 0) → `SAM3_Detect` → `H3RelaySelectMask` | Detect every match for the subject text on the **first frame**, pick one |
-| 6 | Track + clean | `SAM3_VideoTrack` → `SAM3_TrackToMask` → `H3RelayRecoverMasks` → `H3RelayExpandMask` → `PreviewImage` | Track that person through the clip, re-detect empty frames, grow the mask outward |
+| 4 | Prepare source | `LoadVideo` → optional `Video Slice` → `H3RelayPrepareSource` | Trim video and audio to the requested range, prepare at 24 fps and fit the H3 canvas |
+| 5 | Find the person | `ImageFromBatch` → `SAM3_Detect` | Automatic selection uses the first frame of the excerpt. Point selection uses the chosen frame and the mask containing the click |
+| 6 | Track + clean | SAM3 video tracking, mask expansion and preview | Automatic selection tracks forward and recovers empty masks. Point selection tracks in both directions. Empty frames remain empty when the point-selected person leaves the shot |
 | 7 | Plan windows | `H3RelayWindowPlan` | Split the clip into generation windows with overlapping history |
 | 8 | Loop per window | `StartLoop` → `H3RelayWindowInputs` → `MiniMaxH3ReferenceToVideo` → `H3RelayApplyHistory` → `VAEEncode` → `H3RelayApplyEditMask` → `MiniMaxH3AddGuide` → `H3RelaySamplingMemory` → `SamplerCustomAdvanced` → `LTXVSeparateAVLatent` → `VAEDecode` → `H3RelayAppendWindow` → `EndLoop` | Condition on source window + reference image + source audio, carry history from the previous window, sample 8 steps, decode, append |
 | 9 | Finish | `H3RelayFinishWindows` → `CreateVideo` → `SaveVideo` | Join windows, trim to the exact source frame count, mux the **source** soundtrack, write MP4 |
@@ -184,9 +184,10 @@ The server rejects anything outside these ranges with HTTP 400 and a plain messa
 | UI control | Key | Default | Allowed | Effect |
 |---|---|---|---|---|
 | Quality | `resolution` | `"480"` on < 20 GB VRAM, else `"768"` | `"480"` (≤ 0.5 MP), `"768"` (≤ 1.0 MP) | Output canvas pixel budget |
-| Length | `duration_seconds` | `0` (full clip) | 0 – 149.6 s, step 0.1 | Trims the tail; 0 keeps everything |
+| Start / End | `clip_start`, `clip_end` | `0`, `null` | Source seconds, end after start | Selects video and audio before the 24 fps workflow. Older API clients can still send `duration_seconds` for a prefix |
+| Target point | `anchor_frame`, `point_x`, `point_y` | unset | Excerpt frame from zero, normalized coordinates from 0 to 1 | Seeds tracking on the clicked performer |
 | Who to replace | `subject` | `"person"` | 1–120 printable chars | SAM text query, e.g. "woman in red jacket" |
-| Which match | `selection` | `largest` | `largest`, `leftmost`, `rightmost`, `index` | Picks one person when several match |
+| Which match | `selection` | `largest` | `largest`, `leftmost`, `rightmost`, `index`, `point` | Picks one person when several match |
 | Match number | `index` | 0 | 0–15 (only with `index`) | Used with `selection = index` |
 | Detection sensitivity | `threshold` | 0.35 | 0.10 – 0.90 | Lower finds more candidates |
 | Mask growth | `expansion_px` | 64 | 0 – 256 | Room for different hair, clothes, silhouette |
@@ -225,7 +226,7 @@ Stylised characters (anime, 3D, illustration) are supported; V1.5 keeps stylised
 ### 7.2 Source video
 
 - **One continuous shot.** No cuts. Cuts break tracking and continuity.
-- **The person must be visible in the first frame.** SAM detects on frame 0 and tracks from there.
+- **Choose a frame where the person is clearly visible.** In Point mode, SAM tracks in both directions. Automatic match options use the first frame of the excerpt.
 - Start with a **short test** (about 5 s = one 124-frame window) before running a long clip.
 - Clear view of the person. Heavy occlusion (crossing people, objects in front) is a known weak spot.
 - Any frame rate and size; the app normalises to 24 fps and the 32-px grid. Containers: MP4, MOV, WebM, MKV.
@@ -281,7 +282,7 @@ The layout, components, colours, icons, cards, progress ring, History panel and 
 │                   │                                           │                │
 │ 4 Quality         │                                           │                │
 │  [480 Fast][768 HQ]│                                          │                │
-│  Length [0 = full]│                                           │                │
+│  Start / End      │                                           │                │
 │                   │                                           │                │
 │ 5 Prompt          │                                           │                │
 │  [template…    ]  │                                           │                │
@@ -298,10 +299,10 @@ The layout, components, colours, icons, cards, progress ring, History panel and 
 
 | Card | Contents |
 |---|---|
-| **1 Source video** | File picker + drop zone. Shows poster frame, name, size, duration, fps. Rejects files with no video stream |
+| **1 Source video** | File picker, clip start/end times and buttons to mark the preview playhead. Shows poster frame, name, size, duration and fps |
 | **2 Character** | Image picker. Shows the reference and a quality hint (e.g. "Low resolution — use 768 px or more") |
-| **3 Who to replace** | Subject text, Which-match select (Largest / Leftmost / Rightmost / Number), **Find person** button. Find runs a mask-only preview (§8.5) and overlays the mask on the first frame |
-| **4 Quality** | Segments: **480 · Fast** / **768 · Best**. On < 20 GB VRAM the 768 segment carries a "may run out of memory" note. Length field (0 = full clip) |
+| **3 Who to replace** | Subject text, automatic match options and **Point on chosen frame**. **Find person** previews sampled frames from the selected range (§8.5) |
+| **4 Quality** | **480 · Fast** / **768 · Best**. On < 20 GB VRAM the 768 segment carries a "may run out of memory" note |
 | **5 Prompt** | Textarea pre-filled with the template. Builder fields from §7.3. Notes field |
 | **Advanced** (collapsed) | Mask growth, Detection sensitivity, Window, History, Seed + dice button, Seed mode |
 | **Submit bar** | Live estimate: output size, frame count, number of windows. Primary button **Swap character**; disabled until video, reference and an engine-ready status exist |
@@ -328,13 +329,13 @@ The upscaler's progress ring card over the stage, with these steps:
 | Engine error | Message shown |
 |---|---|
 | CUDA / out of memory | "Ran out of graphics memory. Use 480 quality, a shorter window, or a shorter clip." |
-| SAM found nothing on frame 0 | "No match for '‹subject›' in the first frame. Describe the person differently or trim the start." |
+| SAM found nothing on the selection frame | Choose a clearer frame or change the subject description. |
 | FFmpeg not found | "FFmpeg is missing. Run Install.bat." |
 | Any other | "The swap failed. See comfy.log." |
 
 ### 8.5 Mask preview ("Find person")
 
-Before spending minutes on a full run, the user checks the mask. `POST /mask` submits a reduced graph (stages 4–6 only, ending at `PreviewImage`) and returns the first frame plus a few sampled frames with the mask overlaid. The result is cached by (video, subject, selection, threshold, expansion); the full job reuses the same settings. If the wrong person is highlighted, the user changes the text or Which-match and presses Find again.
+`POST /mask` previews the mask over sampled frames of the excerpt. Cache entries include the source, range, resolution, subject, selection, threshold and expansion. Point selection also includes the clicked coordinates and anchor frame. Change the frame or point and press **Find person** to preview a new selection.
 
 ### 8.6 History (right)
 

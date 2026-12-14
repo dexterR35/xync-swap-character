@@ -26,8 +26,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from engine import APP_MODELS, MODEL_DIR, Engine, INPUT, OUTPUT, PORT, RUNTIME, URL, check_models, media_tool
 from modelhub import ModelHub
-from workflow import (HISTORY, MASK_SETTINGS, MAX_FRAMES, MODELS, PROMPT, ROOT, WINDOWS,
-                      build_workflow, estimate, sample_frames, validate_settings)
+from repairs import Repairs
+from repair_timeline import base_token, original_output
+from workflow import (HISTORY, MASK_SETTINGS, RANGE_FIELDS, POINT_FIELDS, MAX_FRAMES, MODELS, PROMPT, ROOT, WINDOWS,
+                      PROMPTS, build_workflow, estimate, reference_nodes, sample_frames, validate_settings)
 
 LOG = logging.getLogger(__name__)
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv"}
@@ -36,9 +38,14 @@ IMAGE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP"
 VIDEO_FORMAT_OPTIONS = ["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm"]
 INPUT_NAME = re.compile(r"[a-f0-9]{32}\.(?:mp4|mov|webm|mkv|png|jpe?g|webp)")
 RESULT_NAME = re.compile(r"Swap_[0-9]{5,}_\.mp4")
+EDITOR_NAME = re.compile(r"Swap_(?:Clip|Timeline|Sequence)_[0-9a-f]{32}\.mp4")
 HASH = re.compile(r"[a-f0-9]{64}")
 ACTIVE = {"queued", "running", "cancelling"}
 STATE = web.AppKey("studio", dict)
+PUBLIC_ORIGIN = os.getenv("XYNC_SWAP_PUBLIC_ORIGIN", "")
+if PUBLIC_ORIGIN and not re.fullmatch(r"https://[a-z0-9-]+\.trycloudflare\.com", PUBLIC_ORIGIN):
+    raise ValueError("XYNC_SWAP_PUBLIC_ORIGIN must be a Cloudflare Quick Tunnel HTTPS URL.")
+PUBLIC_HOST = PUBLIC_ORIGIN.removeprefix("https://")
 SECURITY = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; "
                                "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
@@ -49,9 +56,19 @@ SECURITY = {
 
 @web.middleware
 async def local_requests(request, handler):
-    if (request.host != f"127.0.0.1:{PORT}" or request.headers.get("Origin", URL) != URL
-            or request.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}):
+    remote = bool(PUBLIC_HOST) and request.host == PUBLIC_HOST
+    origin = PUBLIC_ORIGIN if remote else URL
+    if not remote and (request.host != f"127.0.0.1:{PORT}" or "CF-Connecting-IP" in request.headers):
         raise web.HTTPForbidden(text="This workbench only accepts requests from its local page.")
+    if request.headers.get("Origin", origin) != origin:
+        raise web.HTTPForbidden(text="This workbench only accepts requests from its own page.")
+    if request.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"} and not (
+            remote and request.method in {"GET", "HEAD"} and request.path in {"/", "/repair", "/cut"}
+            and request.headers.get("Sec-Fetch-Mode") == "navigate"
+            and request.headers.get("Sec-Fetch-Dest") == "document"):
+        raise web.HTTPForbidden(text="This workbench only accepts requests from its own page.")
+    if remote and handler in (stop, models_download, delete_result):
+        raise web.HTTPForbidden(text="This action is only available on the server PC.")
     return await handler(request)
 
 
@@ -234,6 +251,12 @@ def serve_input(path, asset=None):
 
 def mask_key(source, settings):
     params = [source["name"], *(settings[key] for key in MASK_SETTINGS)]
+    if settings.get("operation") == "motion":
+        params.append("full-frame-motion")
+    if settings.get("clip_start") or settings.get("clip_end") is not None:
+        params.extend(settings.get(key) for key in RANGE_FIELDS)
+    if settings["selection"] == "point":
+        params.extend(settings[key] for key in POINT_FIELDS)
     return hashlib.sha256(json.dumps(params, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -253,14 +276,14 @@ async def mask_asset(request):
     return web.FileResponse(path)
 
 
-async def payload(request):
-    if request.content_length is not None and request.content_length > 16384:
-        raise web.HTTPRequestEntityTooLarge(max_size=16384, actual_size=request.content_length)
+async def payload(request, maximum=16384):
+    if request.content_length is not None and request.content_length > maximum:
+        raise web.HTTPRequestEntityTooLarge(max_size=maximum, actual_size=request.content_length)
     data = bytearray()
     async for chunk in request.content.iter_chunked(16384):
         data.extend(chunk)
-        if len(data) > 16384:
-            raise web.HTTPRequestEntityTooLarge(max_size=16384, actual_size=len(data))
+        if len(data) > maximum:
+            raise web.HTTPRequestEntityTooLarge(max_size=maximum, actual_size=len(data))
     try:
         value = json.loads(data)
         if not isinstance(value, dict):
@@ -272,7 +295,7 @@ async def payload(request):
 
 async def status(request):
     engine_status = await request.app[STATE]["engine"].status()
-    return web.json_response({**engine_status, "product": "xync-swap-character", "prompt": PROMPT,
+    return web.json_response({**engine_status, "product": "xync-swap-character", "prompt": PROMPT, "prompts": PROMPTS,
                               "window_frames": WINDOWS, "history_frames": HISTORY})
 
 
@@ -289,26 +312,40 @@ async def submit(request):
     data = await payload(request)
     source = input_record(data.get("source"), VIDEO_EXT)
     reference = None if mask_only else input_record(data.get("reference"), IMAGE_EXT)
+    batch = request.path == "/batches"
+    count = data.get("versions", 1) if batch else 1
+    if type(count) is not int or not (2 if batch else 1) <= count <= 8:
+        raise web.HTTPBadRequest(text="Choose two to eight versions for a batch.")
+    alternates = data.get("variant_references", [])
+    if not isinstance(alternates, list) or len(alternates) >= count:
+        raise web.HTTPBadRequest(text="Choose at most one alternate primary image per additional version.")
+    references = [reference, *(input_record(name, IMAGE_EXT) for name in alternates)]
     resolution = "768" if state["engine"].gpu.get("vram_total", 0) >= 20 * 1024**3 else "480"
     try:
         settings = validate_settings(data, resolution)
-        if source.get("requires_trim") and not settings["duration_seconds"]:
-            raise ValueError("This video needs a length of 149.6 seconds or less.")
+        if mask_only and settings["operation"] == "motion":
+            raise ValueError("Motion transfer uses the whole driving clip.")
+        if not mask_only:
+            settings["reference_nodes"] = reference_nodes(data, lambda name: input_record(name, IMAGE_EXT))
+        dimensions = estimate(source, settings)
     except ValueError as exc:
         raise web.HTTPBadRequest(text=str(exc)) from exc
-    dimensions = estimate(source, settings)
     key = mask_key(source, settings)
     cached = masks_for(key) if mask_only else []
     if not cached:
         engine_status = await state["engine"].status()
-        if not engine_status["mask_ready" if mask_only else "ready"]:
+        ready = engine_status["mask_ready"] if mask_only else engine_status["creation_ready"][settings["operation"]]
+        if not ready:
             raise web.HTTPServiceUnavailable(text=engine_status["message"])
-        if len(state["queue"]) >= 20:
-            raise web.HTTPServiceUnavailable(text="The queue is full. Wait for a job to finish.")
+        if len(state["queue"]) + count > 20:
+            raise web.HTTPServiceUnavailable(text="There is not enough room in the queue for this submission.")
         # Inputs can be deleted while engine status is being fetched.
         input_record(source["name"], VIDEO_EXT)
-        if reference:
-            input_record(reference["name"], IMAGE_EXT)
+        for image in references:
+            if image:
+                input_record(image["name"], IMAGE_EXT)
+        for node in settings.get("reference_nodes", []):
+            input_record(node["name"], IMAGE_EXT)
     job = {
         "id": uuid.uuid4().hex, "state": "complete" if cached else "queued", "kind": "mask" if mask_only else "swap",
         "source": source, "reference": reference, "settings": settings, "estimate": dimensions, "mask_key": key,
@@ -316,12 +353,23 @@ async def submit(request):
     }
     if cached:
         job.update(masks=cached, cached=True, finished=time.time())
-    state["jobs"][job["id"]] = job
+    submitted = [job]
+    if batch:
+        batch_id = uuid.uuid4().hex
+        submitted = [{**job, "id": uuid.uuid4().hex,
+                      "batch": {"id": batch_id, "version": i + 1, "total": count},
+                      "reference": references[i] if i < len(references) else reference,
+                      "settings": {**settings, "seed": str((int(settings["seed"]) + i) % 2**64)}}
+                     for i in range(count)]
+    for item in submitted:
+        state["jobs"][item["id"]] = item
+        if not cached:
+            state["queue"].append(item["id"])
     if not cached:
-        state["queue"].append(job["id"])
         state["wake"].set()
     prune_jobs(state)
-    return web.json_response(job_view(state, job), status=202)
+    views = [job_view(state, item) for item in submitted]
+    return web.json_response({"items": views} if batch else views[0], status=202)
 
 
 def prune_jobs(state):
@@ -374,7 +422,7 @@ def progress(job, event, data):
     display = str(data.get("display_node") or node)
     if event == "executing":
         if display in {"sam", "subject", "detect", "select", "track", "mask", "recover", "expand_mask"}:
-            job.update(phase="Find person", percent=max(14, job["percent"]))
+            job.update(phase="Track target", percent=max(14, job["percent"]))
         elif display in {"finish", "video", "save"}:
             job.update(phase="Encode", percent=95)
         elif display in {"prepare", "source"}:
@@ -407,8 +455,10 @@ def error_message(history, subject):
     text = " ".join(messages).lower()
     if "out of memory" in text or "cuda error: memory" in text:
         return "Ran out of graphics memory. Use 480 quality, a shorter window, or a shorter clip."
+    if "outside the detected" in text:
+        return "The point missed the detected person. Click inside their torso or choose a clearer frame."
     if "no subject" in text or "no masks" in text or "no match" in text:
-        return f"No match for '{subject}' in the first frame. Describe the person differently or trim the start."
+        return f"No match for '{subject}' in the selection frame. Try another frame or change the description."
     if "subject index" in text:
         return "That match number was not found. Choose another number or use Largest."
     if "sam lost" in text:
@@ -440,7 +490,7 @@ def store_masks(job, outputs):
 
 async def complete_job(engine, job, history):
     outputs = history["outputs"]
-    masks = store_masks(job, outputs)
+    masks = [] if job["settings"].get("operation") == "motion" else store_masks(job, outputs)
     if job["kind"] == "mask":
         if not masks:
             raise RuntimeError("The mask workflow returned no previews.")
@@ -460,6 +510,7 @@ async def complete_job(engine, job, history):
             "versions": engine.versions, "timings": {"queued": job["started"] - job["created"],
                                                       "run": time.time() - job["started"]},
             "masks": masks, "mask_key": job["mask_key"], "result": result,
+            **({"batch": job["batch"]} if "batch" in job else {}),
         }
         save_json(path.with_suffix(".json"), record)
     except Exception:
@@ -478,11 +529,16 @@ async def work(state):
             state["running"] = job["id"]
             job.update(state="running", started=time.time(), phase="Prepare source", percent=8)
             try:
+                if job["kind"] == "repair":
+                    await state["repairs"].run(engine,job)
+                    continue
                 if job["kind"] == "mask" and (cached := masks_for(job["mask_key"])):
                     job.update(masks=cached, cached=True)
                 else:
                     graph = build_workflow(job["source"]["name"], job["reference"]["name"] if job["reference"] else None,
                                            job["settings"], job["estimate"]["frames"], job["kind"] == "mask")
+                    if job["kind"] == "swap" and job["settings"].get("operation") != "motion":
+                        graph["repair_masks"] = original_output(base_token(job))
                     history = await engine.execute(graph, job, progress)
                     if history.get("status", {}).get("completed"):
                         await complete_job(engine, job, history)
@@ -493,19 +549,53 @@ async def work(state):
                         job.update(state="failed", error=error_message(history, job["settings"]["subject"]))
                         continue
                 job.update(state="complete", phase="Finish", percent=100)
-            except Exception:
+            except Exception as exc:
                 LOG.exception("Job %s failed", job["id"])
-                job.update(state="failed", error="The swap failed. See comfy.log.")
+                job.update(state="failed", error=str(exc)[:350] if job["kind"]=="repair" else "The swap failed. See comfy.log.")
             finally:
                 job["finished"] = time.time()
                 state["running"] = None
         state["wake"].clear()
 
 
+def publish_editor_output(video, kind, base, key, frames, start=0):
+    """Keep immutable playback copies independent of timeline revisions and undo."""
+    identity = hashlib.sha256(f"{base['name']}/{kind}/{key}".encode()).hexdigest()[:32]
+    target = OUTPUT / f"Swap_{kind}_{identity}.mp4"
+    sidecar = target.with_suffix(".json")
+    if sidecar.exists() and target.is_file():
+        record = read_json(sidecar)
+        if kind == "Clip" and "take" not in record:
+            record.update(take=key, start=start)
+            save_json(sidecar, record)
+        return record
+    if not target.is_file():
+        try:
+            os.link(video, target)
+        except OSError:
+            partial = target.with_suffix(".partial")
+            try:
+                shutil.copyfile(video, partial)
+                partial.replace(target)
+            finally:
+                partial.unlink(missing_ok=True)
+    video_poster(target, target.with_suffix(".webp"))
+    record = dict(name=target.name, kind=kind, ai_edited=True, created=time.time(), project=base["name"],
+                  source=base["source"], settings=base["settings"],
+                  result={**base["result"], "duration": frames / 24, "frames": frames})
+    if kind == "Clip":
+        record.update(take=key, start=start)
+    if kind == "Sequence":
+        record["result"]["has_audio"] = True
+    save_json(sidecar, record)
+    return record
+
+
 def library_records():
     records = []
     for sidecar in OUTPUT.glob("Swap_*.json"):
-        if not RESULT_NAME.fullmatch(sidecar.with_suffix(".mp4").name) or not sidecar.with_suffix(".mp4").is_file():
+        path = sidecar.with_suffix(".mp4")
+        if not (RESULT_NAME.fullmatch(path.name) or EDITOR_NAME.fullmatch(path.name)) or not path.is_file():
             continue
         try:
             records.append(read_json(sidecar))
@@ -531,8 +621,14 @@ def result_record(name):
 
 
 async def result_file(request):
-    path, record = result_record(request.match_info["name"])
+    name = request.match_info["name"]
     asset = request.match_info.get("asset")
+    if EDITOR_NAME.fullmatch(name):
+        path = local_file(OUTPUT, name, EDITOR_NAME)
+        if asset not in (None, "poster"):
+            raise web.HTTPNotFound()
+    else:
+        path, record = result_record(name)
     if asset == "poster":
         return web.FileResponse(path.with_suffix(".webp"))
     if asset in {"source", "reference"}:
@@ -547,25 +643,41 @@ async def result_file(request):
 
 
 def referenced_names(record):
-    return {entry["name"] for key in ("source", "reference") if (entry := record.get(key))}
+    return ({entry["name"] for key in ("source", "reference") if (entry := record.get(key))}
+            | {node["name"] for node in record.get("settings", {}).get("reference_nodes", [])})
 
 
 async def delete_result(request):
     state = request.app[STATE]
+    name = request.match_info["name"]
+    if EDITOR_NAME.fullmatch(name):
+        path = local_file(OUTPUT, name, EDITOR_NAME)
+        try:
+            path.unlink()
+        except PermissionError as exc:
+            raise web.HTTPConflict(text="Close the video player and try again.") from exc
+        path.with_suffix(".json").unlink(missing_ok=True)
+        path.with_suffix(".webp").unlink(missing_ok=True)
+        return web.json_response({"deleted": name})
     path, record = result_record(request.match_info["name"])
+    repairs = state["repairs"]
+    if repairs.busy(path.name) or repairs.lock(path.name).locked():
+        raise web.HTTPConflict(text="Wait for the timeline repair to finish before deleting this result.")
     try:
         path.unlink()
     except PermissionError as exc:
         raise web.HTTPConflict(text="This video is still open. Pause it and try deleting again.") from exc
     path.with_suffix(".webp").unlink(missing_ok=True)
     path.with_suffix(".json").unlink(missing_ok=True)
-    remaining = library_records()
+    remaining = [r for r in library_records() if not r.get("kind")]
     active = [job for job in state["jobs"].values() if job["state"] in ACTIVE]
     in_use = set().union(*(referenced_names(item) for item in remaining + active))
+    in_use.update(repairs.references(remaining,active))
     for name in referenced_names(record) - in_use:
         if INPUT_NAME.fullmatch(name):
             remove_input(INPUT / name)
     key = record["mask_key"]
+    repairs.remove_project(record, all(item.get("mask_key") != key for item in remaining + active))
     if HASH.fullmatch(key) and all(item.get("mask_key") != key for item in remaining + active):
         mask_manifest(key).unlink(missing_ok=True)
         for slot in range(4):
@@ -623,6 +735,7 @@ async def lifecycle(app):
             loop.default_exception_handler(context)
 
     loop.set_exception_handler(quiet_resets)
+    await asyncio.to_thread(state["repairs"].recover_clips)
     await state["engine"].open()
     worker = asyncio.create_task(work(state))
     try:
@@ -635,16 +748,24 @@ async def lifecycle(app):
 
 
 def create_app():
+    from sequence_editor import SequenceEditor
     app = web.Application(middlewares=[local_requests], client_max_size=1024**3)
     app[STATE] = {"engine": Engine(), "jobs": {}, "queue": deque(), "running": None, "wake": asyncio.Event()}
+    repairs = Repairs(app[STATE],result_record,lambda name: input_record(name,IMAGE_EXT),payload,media,probe_video,prune_jobs,
+                      video=lambda name: input_record(name,VIDEO_EXT), publish=publish_editor_output)
+    app[STATE]["repairs"] = repairs
+    sequences = SequenceEditor(repairs, video_poster, remove_input)
+    app[STATE]["sequence_editor"] = sequences
     app.cleanup_ctx.append(lifecycle)
     app.on_response_prepare.append(secure_response)
     app.add_routes([
+        *repairs.routes(),
+        *sequences.routes(),
         web.get("/", index), web.get("/status", status),
         web.post(r"/upload/{kind:video|image}", upload),
         web.get("/input/{name}", input_file), web.get(r"/input/{name}/{asset:poster}", input_file),
         web.post("/mask", submit), web.get(r"/masks/{key:[a-f0-9]{64}}/{slot:[0-3]}", mask_asset),
-        web.post("/jobs", submit), web.get("/jobs", jobs), web.get("/jobs/{id}", jobs), web.post("/jobs/{id}/cancel", cancel),
+        web.post("/batches", submit), web.post("/jobs", submit), web.get("/jobs", jobs), web.get("/jobs/{id}", jobs), web.post("/jobs/{id}/cancel", cancel),
         web.get("/library", library), web.get("/library/{name}", result_file),
         web.get(r"/library/{name}/{asset:poster|source|reference|mask}", result_file),
         web.delete("/library/{name}", delete_result),

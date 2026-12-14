@@ -30,6 +30,8 @@ RELAY = COMFY / "custom_nodes" / "h3-relay"
 REQUIRED_NODES = (
     "H3RelayPrepareSource", "MiniMaxH3ReferenceToVideo", "SAM3_VideoTrack",
     "H3RelayWindowPlan", "H3RelayExpandMask", "StartLoop", "EndLoop", "SaveVideo",
+    "Video Slice", "XyncSwapPointTrack", "XyncSwapExpandPointMask",
+    "XyncRepairTrack", "XyncRepairWriteMasks", "XyncRepairLoadMask",
 )
 LOG = logging.getLogger(__name__)
 
@@ -98,12 +100,14 @@ class Engine:
         config = {name: {"base_path": str(path), "is_default": True, **{kind: kind for kind in sorted(kinds)}}
                   for name, path in (("shared", MODEL_DIR), ("swap", APP_MODELS))}
         extra_paths = RUNTIME / "model-paths.yaml"
+        config["swap_nodes"] = {"custom_nodes": str(ROOT / "comfy_nodes")}
         extra_paths.write_text(json.dumps(config), encoding="utf-8")
         command = [
             str(python), "-s", str(COMFY / "main.py"), "--windows-standalone-build",
             "--listen", "127.0.0.1", "--port", str(ENGINE_PORT), "--disable-auto-launch", "--offline",
+            "--disable-dynamic-vram", "--disable-pinned-memory",
             "--disable-assets", "--database-url", "sqlite:///:memory:", "--disable-all-custom-nodes",
-            "--whitelist-custom-nodes", "h3-relay", "--input-directory", str(INPUT),
+            "--whitelist-custom-nodes", "h3-relay", "xync_swap_target", "--input-directory", str(INPUT),
             "--output-directory", str(OUTPUT), "--user-directory", str(RUNTIME / "user"),
             "--temp-directory", str(RUNTIME / "temp"), "--disable-metadata",
             "--extra-model-paths-config", str(extra_paths),
@@ -159,7 +163,13 @@ class Engine:
             except (aiohttp.ClientError, TimeoutError):
                 issue = "Starting engine…"
         vram = self.gpu.get("vram_total", 0)
+        missing_generic = set(missing) - {"h3_character_swap_v1.5.safetensors"}
+        motion_ready = available and not (missing_generic - {"sam3.1_multiplex_fp16.safetensors"})
         return {
+            "creation_ready": {"character": available and not missing, "object": available and not missing_generic,
+                               "motion": motion_ready},
+            "editor_ready": self.nodes_ok and not issue,
+            "replacement_ready": available and not (set(missing) - {"sam3.1_multiplex_fp16.safetensors"}),
             "ready": available and not missing,
             "mask_ready": available and "sam3.1_multiplex_fp16.safetensors" not in missing,
             "message": issue or ("Missing model files. Run Install.bat." if missing else "Engine ready"),

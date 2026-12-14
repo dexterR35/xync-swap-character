@@ -20,6 +20,27 @@ MASK_NODES = (
     "select", "track", "mask", "recover", "expand_mask",
 )
 MASK_SETTINGS = ("resolution", "duration_seconds", "subject", "selection", "index", "threshold", "expansion_px")
+RANGE_FIELDS = ("clip_start", "clip_end")
+POINT_FIELDS = ("anchor_frame", "point_x", "point_y")
+PROMPTS = {
+    "character": PROMPT,
+    "object": "Replace the selected object in <Video 1> with the object in <Picture 1>. Match its position, scale, lighting and movement.",
+    "motion": "Animate the subject in <Picture 1> using the performance, timing and camera movement of <Video 1>. Follow the appearance of the reference.",
+}
+REFERENCE_ROLES = ("Character", "Outfit", "Prop", "Location")
+
+
+def reference_nodes(data, lookup):
+    nodes = data.get("reference_nodes", [])
+    if not isinstance(nodes, list) or len(nodes) > 8:
+        raise ValueError("Choose up to eight supporting reference images.")
+    result = []
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("role") not in REFERENCE_ROLES:
+            raise ValueError("Choose a role for each reference image.")
+        image = lookup(node.get("name"))
+        result.append(dict(name=image["name"], role=node["role"], label=image["original_name"]))
+    return result
 
 
 def validate_settings(payload, resolution="480"):
@@ -62,22 +83,57 @@ def validate_settings(payload, resolution="480"):
             raise ValueError("Seed must be an unsigned 64-bit integer.")
     else:
         raise ValueError("Seed must be an unsigned 64-bit integer.")
-    selection = choice("selection", "largest", ("largest", "leftmost", "rightmost", "index"))
+    selection = choice("selection", "largest", ("largest", "leftmost", "rightmost", "index", "point"))
+    start = number("clip_start", 0, 0, 150, float)
+    end = number("clip_end", None, 0, 150, float) if payload.get("clip_end") is not None else None
+    if end is not None and (end <= start or duration):
+        raise ValueError("Choose an end after the start. Use either an end time or a legacy length.")
+    operation = choice("operation", "character", tuple(PROMPTS))
     return {
+        "operation": operation,
         "resolution": choice("resolution", resolution, ("480", "768")),
         "duration_seconds": duration,
+        "clip_start": start,
+        "clip_end": end,
+        "anchor_frame": number("anchor_frame", None, 0, MAX_FRAMES-1, int) if selection == "point" else None,
+        "point_x": number("point_x", None, 0, 1, float) if selection == "point" else None,
+        "point_y": number("point_y", None, 0, 1, float) if selection == "point" else None,
         "subject": text("subject", "person", 120),
         "selection": selection,
         "index": number("index", 0, 0, 15, int) if selection == "index" else 0,
         "threshold": number("threshold", 0.35, 0.1, 0.9, float),
-        "expansion_px": number("expansion_px", 64, 0, 256, int),
+        "expansion_px": number("expansion_px", 8 if operation == "object" else 64, 0, 256, int),
         "window_frames": window,
         "history_frames": history,
         "seed": str(seed),
         "seed_mode": choice("seed_mode", "fixed", ("fixed", "increment")),
-        "prompt": text("prompt", PROMPT, 2000, multiline=True),
+        "prompt": text("prompt", PROMPTS[operation], 2000, multiline=True),
         "notes": text("notes", "", 1000, required=False, multiline=True),
     }
+
+
+def clip_frames(source, settings):
+    start = settings.get("clip_start", 0)
+    end = settings.get("clip_end")
+    total = source["duration"]
+    if start >= total or (end is not None and end > total + 0.000001):
+        raise ValueError("Choose start and end times inside the source video.")
+    if start or end is not None:
+        length = (total if end is None else end) - start
+        if settings["duration_seconds"]:
+            length = min(length, settings["duration_seconds"])
+        frames = math.floor(length * 24 + 1e-7)
+        if frames < 1:
+            raise ValueError("Select at least one frame (1/24 second).")
+    else:
+        frames = max(1, math.floor(total * 24 + 0.5))
+        if settings["duration_seconds"]:
+            frames = min(frames, max(1, math.floor(settings["duration_seconds"] * 24)))
+    if frames > MAX_FRAMES:
+        raise ValueError("Shorten the selected range to 149.6 seconds or less.")
+    if settings.get("selection") == "point" and not 0 <= settings["anchor_frame"] < frames:
+        raise ValueError("Choose a target frame within the selected range.")
+    return frames
 
 
 def estimate(source, settings):
@@ -92,10 +148,7 @@ def estimate(source, settings):
                       (math.floor(ideal_h / 32), math.ceil(ideal_h / 32))}:
                 candidates.append((math.log(w / ideal_w)**2 + math.log(h / ideal_h)**2, -w * h, w, h))
         _, _, width, height = min(candidates)
-    frames = max(1, math.floor(source["duration"] * 24 + 0.5))
-    if settings["duration_seconds"]:
-        frames = min(frames, max(1, math.floor(settings["duration_seconds"] * 24)))
-    frames = min(frames, MAX_FRAMES)
+    frames = clip_frames(source, settings)
     window = settings["window_frames"]
     windows = 1 + math.ceil(max(0, frames - window) / (window - bool(settings["history_frames"])))
     return {"width": width, "height": height, "frames": frames, "windows": windows}
@@ -127,6 +180,53 @@ def build_workflow(source, reference, settings, frames, mask_only=False):
             seed=int(settings["seed"]), seed_mode=settings["seed_mode"],
         )
         graph["save"]["inputs"]["filename_prefix"] = "Swap"
+    if settings.get("clip_start") or settings.get("clip_end") is not None:
+        graph["slice"] = {"class_type": "Video Slice", "inputs": {
+            "video": ["source", 0], "start_time": settings.get("clip_start", 0),
+            "duration": frames / 24, "strict_duration": False,
+        }}
+        graph["prepare"]["inputs"].update(video=["slice", 0], duration_seconds=min(MAX_FRAMES / 24, (frames + 1e-8) / 24))
+    if settings["selection"] == "point":
+        # Native SAM3's plain text prompt returns a single match by default.
+        graph["subject"]["inputs"]["text"] = f"{settings['subject']}:16"
+        graph["first_frame"]["inputs"]["batch_index"] = settings["anchor_frame"]
+        for key in ("select", "mask", "recover"):
+            del graph[key]
+        graph["track"] = {"class_type": "XyncSwapPointTrack", "inputs": {
+            "images": ["prepare", 0], "source_frames": ["prepare", 5], "model": ["sam", 0],
+            "candidates": ["detect", 0], **{k: settings[k] for k in POINT_FIELDS},
+        }}
+        graph["expand_mask"]["class_type"] = "XyncSwapExpandPointMask"
+        graph["expand_mask"]["inputs"]["masks"] = ["track", 0]
+    if not mask_only:
+        operation = settings.get("operation", "character")
+        conditioning = graph["reference_conditioning"]["inputs"]
+        for i, node in enumerate(settings.get("reference_nodes", []), 1):
+            key = f"reference_{i}"
+            graph[key] = {"class_type": "LoadImage", "inputs": {"image": node["name"]}}
+            conditioning[f"ref_images.ref_image_{i}"] = [key, 0]
+            conditioning["prompt"] += f" Use <Picture {i + 1}> as the {node['role'].lower()} reference."
+        if operation in ("object", "motion"):
+            for key in ("sampling_memory", "schedule"):
+                graph[key]["inputs"]["model"] = ["turbo", 0]
+            del graph["adapter"]
+        if operation == "motion":
+            # Use the whole source window as a performance reference with a fresh target latent.
+            for key in (*MASK_NODES[2:], "encode_source", "edit_mask"):
+                graph.pop(key, None)
+            graph["window"]["inputs"].pop("mask")
+            for key, field in (("guide", "latent"), ("sampling_memory", "latent"), ("sample", "latent_image")):
+                graph[key]["inputs"][field] = ["history", 1]
+            return graph
+        if operation == "object":
+            graph["source_excerpt"] = {"class_type": "ImageFromBatch", "inputs": {
+                "image": ["prepare", 0], "batch_index": 0, "length": frames,
+            }}
+            graph["object_composite"] = {"class_type": "ImageCompositeMasked", "inputs": {
+                "destination": ["source_excerpt", 0], "source": ["finish", 0], "mask": ["expand_mask", 0],
+                "x": 0, "y": 0, "resize_source": False,
+            }}
+            graph["video"]["inputs"]["images"] = ["object_composite", 0]
     for slot, frame in enumerate(sample_frames(frames)):
         key = f"mask_frame_{slot}"
         graph[key] = {"class_type": "ImageFromBatch", "inputs": {

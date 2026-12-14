@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Video layers · Xync Swap</title>
+    <link rel="icon" href="/assets/favicon.svg" />
+    <link rel="stylesheet" href="/assets/repair.css" />
+    <link rel="stylesheet" href="/assets/cut.css" />
+    <script defer src="/assets/cut-ops.js"></script>
+    <script defer src="/assets/cut.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <a id="back" href="/">‹ Xync Swap</a>
+        <h1>Sequence editor</h1>
+      </div>
+      <div class="export">
+        <span id="title"></span><button class="accent" id="build" disabled>Build full MP4</button
+        ><a id="download" class="button" download hidden>Download MP4</a>
+      </div>
+    </header>
+    <p id="message" role="status">Opening the sequence…</p>
+    <main id="cut" hidden>
+      <section class="work">
+        <div class="monitor">
+          <div class="toolbar">
+            <h2>Sequence preview</h2>
+            <button id="review" hidden>Preview exported file</button>
+          </div>
+          <div id="stage"><div id="composition"></div></div>
+          <div class="transport">
+            <button id="prev" aria-label="Previous frame">‹</button><button id="play">Play</button
+            ><button id="next" aria-label="Next frame">›</button><output id="clock"></output>
+          </div>
+        </div>
+        <div class="timeline">
+          <div class="toolbar">
+            <h2>Sequence</h2>
+            <div class="actions"><button id="undo">Undo cut</button><button id="redo">Redo</button></div>
+          </div>
+          <label class="sr" for="seek">Scrub sequence</label
+          ><input id="seek" type="range" min="0" value="0" step="1" />
+          <label class="zoom-label"
+            >Timeline zoom
+            <select id="zoom">
+              <option value="1">Fit</option>
+              <option value="2">2×</option>
+              <option value="4">4×</option>
+              <option value="8">8×</option>
+              <option value="16">16×</option>
+            </select></label
+          >
+          <div id="track-scroll">
+            <div id="track-content">
+              <div id="time-ruler"></div>
+              <div id="tracks"></div>
+            </div>
+          </div>
+          <div class="marks">
+            <label>In (s)<input id="range-in" type="number" step="any" min="0" /></label
+            ><button id="in-here">Set In</button>
+            <label>Out (s)<input id="range-out" type="number" step="any" min="0" /></label
+            ><button id="out-here">Set Out</button> <button id="split">Split main at playhead</button
+            ><button id="cut-range">Cut In–Out</button><button id="mask-range">Mask In–Out</button>
+          </div>
+          <p class="hint">Set In and Out on the sequence to replace, cut, or mask that section. Insert and Append use the source trim from Project media.</p>
+        </div>
+      </section>
+      <aside>
+        <section>
+          <div class="toolbar">
+            <h2>Project media</h2>
+            <label class="file-button"
+              >Add media<input id="upload" type="file" accept=".mp4,.mov,.webm,.mkv,.png,.jpg,.jpeg,.webp"
+            /></label>
+          </div>
+          <label>Source<select id="asset"></select></label>
+          <div id="bin-preview"></div>
+          <div class="pair">
+            <label>Source In (s)<input id="src-in" type="number" step="any" min="0" value="0" /></label
+            ><label>Source Out (s)<input id="src-out" type="number" step="any" min="0" /></label>
+          </div>
+          <div class="actions">
+            <button id="insert">Insert at playhead</button><button id="append">Append</button
+            ><button id="replace">Replace In–Out</button>
+          </div>
+        </section>
+        <section>
+          <details id="overlay-settings"><summary>Overlay settings</summary>
+          <div class="pair">
+            <label
+              >Track<select id="layer">
+                <option value="1">V2</option>
+                <option value="2">V3</option>
+                <option value="3">V4</option><option value="4">V5 · mask edits</option>
+              </select></label
+            ><label>Start (s)<input id="layer-at" type="number" min="0" step="any" value="0" /></label>
+          </div>
+          <div class="pair">
+            <label>Width limit (%)<input id="size" type="number" min="5" max="100" value="45" /></label
+            ><label>Opacity (%)<input id="opacity" type="number" min="1" max="100" value="100" /></label>
+          </div>
+          <div class="pair">
+            <label>Horizontal (%)<input id="x" type="number" min="0" max="100" value="100" /></label
+            ><label>Vertical (%)<input id="y" type="number" min="0" max="100" value="100" /></label>
+          </div>
+          <button id="add-layer">Add source as overlay</button>
+          <p class="hint">Main clips carry sound. Overlays use picture only.</p>
+          </details>
+        </section>
+        <section>
+          <div class="toolbar"><h2>Selected clip</h2></div>
+          <div id="selected">Select a clip on the timeline.</div>
+          <div class="actions">
+            <button id="apply">Apply clip settings</button><button id="earlier">Move earlier</button
+            ><button id="later">Move later</button><button id="delete">Remove clip</button>
+          </div>
+        </section>
+      </aside>
+    </main>
+    <dialog id="output-modal">
+      <div class="toolbar">
+        <h2>Export preview</h2>
+        <button id="close">Close</button>
+      </div>
+      <video controls playsinline id="output-video"></video>
+    </dialog>
+  </body>
+</html>

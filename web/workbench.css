@@ -1,0 +1,75 @@
+.top { background: var(--bg-1) }
+.logo { background: var(--purple); border-radius: 9px }
+.logo svg { stroke: #fff }
+.brand h1 { font-size: 19px; letter-spacing: -.055em }
+.brand em { color: var(--ink-2); font-weight: 450; margin-left: 3px }
+.setup-mode { padding: 5px 2px 9px }
+.setup-mode > label { display: block; font-size: 22px; font-weight: 650; letter-spacing: -.045em; margin-bottom: 9px }
+.setup-mode select, .version-field select, .node-tools select, .ref-node select {
+  border: 1px solid var(--line-hi); border-radius: 6px; background: #24212d; color: var(--ink); font: inherit; padding: 5px;
+}
+.setup-mode select { width: 100%; padding: 9px 10px; font-weight: 600 }
+.card { background: #1c1a22 }
+.card-title { font-size: 10px; letter-spacing: .12em }
+.card :is(select,input[type="text"],textarea), .submit, #view-tools, #preview-header { background: #19171f }
+.source-button { background: #16141b }
+.version-field { display: flex; justify-content: space-between; align-items: center; color: var(--ink-2); font-weight: 550 }
+#variants-panel { margin: 6px 0; max-height: 120px; overflow-y: auto }
+#variant-list { display: flex; flex-wrap: wrap; gap: 3px }
+#variant-list img { width: 20px; height: 22px; object-fit: cover }
+#variant-list button { padding: 2px 4px }
+#variants-panel small { color: var(--ink-3) }
+.primary#run { background: var(--purple); border: 0; color: #120924; border-radius: 8px; font-weight: 750 }
+.primary#run:hover:enabled { background: var(--purple-hi) }
+.preview { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px; padding: 15px }
+.workspace-head, .shot-dock > header, .dock-tabs, .node-tools { display: flex; align-items: center; gap: 8px }
+.workspace-head { justify-content: space-between }
+.workspace-head h2 { font-size: clamp(18px, 2vw, 29px); letter-spacing: -.055em; font-weight: 600 }
+.workspace-head > span, .dock-meta, .ref-node small, .time-ruler, .range-trims output {
+  color: var(--ink-2); font: 10px/1.5 Consolas, monospace; font-variant-numeric: tabular-nums;
+}
+.workspace-head > span { border-left: 2px solid var(--purple); padding-left: 8px }
+#dropzone { background: radial-gradient(circle, #ffffff10 1px, transparent 1px) 0 0 / 18px 18px, var(--bg-1); border-radius: 12px }
+#placeholder, #placeholder:hover { width: min(94%, 680px); background: transparent; padding: 0; border: 0; cursor: default; max-height: calc(100% - 65px); overflow: auto; margin-top: 40px }
+.empty-upload { display: grid; justify-items: center; gap: 5px; cursor: pointer; padding: 10px 0 }
+#placeholder .drop-icon { background: var(--purple-soft); color: var(--violet); border: 1px solid #8b5cf65c }
+#placeholder strong { font-size: clamp(18px, 2vw, 26px); letter-spacing: -.04em }
+#recent-sources { margin: 18px 0 8px; width: 100%; padding: 0 8px }
+#recent-sources h3 { margin: 0 0 7px; color: var(--ink-2); text-align: left; font-size: 12px }
+#source-shelf { display: grid; grid-template-columns: repeat(auto-fit,minmax(75px,1fr)); gap: 8px }
+#source-shelf button { display: grid; gap: 0; padding: 0; min-width: 0; justify-content: stretch; overflow: hidden; background: #201d28; text-align: left }
+#source-shelf img { width: 100%; aspect-ratio: 1.65; object-fit: cover }
+#source-shelf span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 5px 7px; font-size: 10px }
+.shot-dock { min-width: 0; border: 1px solid var(--line-mid); border-radius: 10px; background: #19171f; overflow: hidden }
+.shot-dock > header { justify-content: space-between; padding: 5px 12px; border-bottom: 1px solid var(--line-soft); flex-wrap: wrap }
+.dock-tabs { gap: 2px }
+.dock-tabs button { font-weight: 600; background: transparent; border: 0; color: var(--ink-3) }
+.dock-tabs button[aria-pressed="true"] { background: var(--purple-soft); color: var(--purple-hi) }
+#range-panel, #nodes-panel { padding: 10px 14px 12px }
+.time-ruler, .range-trims, .range-trims label { display: flex; align-items: center; justify-content: space-between; gap: 8px }
+.range-track { position: relative; margin: 5px 0 10px; height: 23px; border-radius: 4px; background: repeating-linear-gradient(90deg, #35303d 0 1px, transparent 1px 5%), #24212b; overflow: hidden }
+#range-band, #range-cursor { position: absolute; inset-block: 0 }
+#range-band { background: var(--purple-soft); border-inline: 2px solid var(--violet) }
+#range-cursor { width: 2px; background: var(--ink); pointer-events: none }
+#source-scrub { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: ew-resize }
+.range-track:focus-within { outline: 2px solid var(--purple) }
+.range-trims label { flex: 1; min-width: 0; font-size: 11px; color: var(--ink-2) }
+.range-trims label + label { margin-left: 7px }
+.range-trims input { min-width: 15px; flex: 1; accent-color: var(--purple) }
+.range-trims output { white-space: nowrap }
+.node-rail { display: flex; overflow-x: auto; gap: 10px; padding: 2px 1px 8px }
+.ref-node { flex: none; display: flex; align-items: center; gap: 7px; padding: 5px; background: #231f2c; border: 1px solid #514363; border-radius: 7px; text-align: left }
+.ref-node img,.ref-node > b { width: 35px; height: 38px; object-fit: cover; border-radius: 4px }
+.ref-node > b { display: grid; place-items: center; color: var(--purple); background: var(--purple-soft) }
+.ref-node span { display: grid; gap: 2px }
+.ref-node select { padding: 1px; border: 0; background: transparent; font-size: 11px }
+.ref-node button { padding: 1px 5px; align-self: flex-start }
+.node-tools { font-size: 11px; color: var(--ink-2) }
+.node-tools button { padding: 4px 8px }
+@media(max-width: 760px) {
+  .preview { height: max(580px, 75svh); padding: 9px; gap: 8px }
+  .top { height: auto; min-height: 52px; flex-wrap: wrap; padding-block: 6px }
+  .top-actions { flex-wrap: wrap }
+  .brand h1 { font-size: 17px }
+  .dock-meta { font-size: 9px }
+}

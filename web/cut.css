@@ -1,0 +1,198 @@
+#message {
+  margin: 0;
+  padding: 8px 22px;
+  background: #221f2b;
+  color: #d3cadf;
+}
+#message.error {
+  color: #ffc0bc;
+}
+#cut {
+  align-items: start;
+}
+#stage {
+  height: min(45vh, 500px);
+  min-height: 180px;
+  background: #0b0b0f;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#composition {
+  position: relative;
+  overflow: hidden;
+  background: #000;
+  isolation: isolate;
+}
+#composition > * {
+  position: absolute;
+  object-fit: contain;
+  display: block;
+}
+#bin-preview > * {
+  display: block;
+  width: 100%;
+  height: 100px;
+  object-fit: contain;
+  background: #111014;
+  margin: 8px 0;
+}
+#seek {
+  width: 100%;
+  margin: 12px 0;
+  accent-color: #c3a9ff;
+}
+#tracks {
+  display: grid;
+  gap: 4px;
+}
+#track-scroll {
+  overflow-x: auto;
+}
+#track-content {
+  min-width: 100%;
+}
+#time-ruler {
+  display: flex;
+  justify-content: space-between;
+  margin: 4px 0 4px 78px;
+  color: #b5aebf;
+  font-size: 11px;
+}
+#time-ruler span {
+  cursor: pointer;
+}
+.zoom-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+  color: #c5c0d0;
+  font-size: 12px;
+}
+.lane button img {
+  width: 38px;
+  height: 24px;
+  object-fit: cover;
+  vertical-align: middle;
+  border-radius: 2px;
+  margin-right: 5px;
+}
+.track {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  align-items: stretch;
+  min-height: 34px;
+}
+.track strong {
+  font-size: 11px;
+  align-self: center;
+  line-height: 1.2;
+  color: #c5c0d0;
+}
+.lane {
+  position: relative;
+  min-width: 0;
+  background: #121117;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.lane button {
+  display: block;
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  min-width: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  border: 1px solid #6c5a90;
+  border-radius: 4px;
+  padding: 2px 6px;
+  background: #423455;
+  color: #f5ecff;
+  font-size: 12px;
+}
+.lane button.original {
+  background: #233e41;
+  border-color: #48747b;
+}
+.lane button.added {
+  background: #463f2b;
+  border-color: #706442;
+}
+.lane button[aria-pressed="true"] {
+  outline: 2px solid #ece1ff;
+  outline-offset: -2px;
+}
+.lane i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: white;
+  pointer-events: none;
+}
+.lane .mark-band {
+  position: absolute;
+  inset-block: 0;
+  background: #c7afff12;
+  pointer-events: none;
+  border-inline: 1px dotted #b7a4cd;
+}
+#cut .actions {
+  flex-wrap: wrap;
+  margin: 7px 0;
+}
+#cut .marks {
+  margin-top: 12px;
+}
+#cut .toolbar {
+  justify-content: space-between;
+}
+#cut label {
+  min-width: 0;
+}
+#cut select {
+  max-width: 100%;
+}
+#cut .hint,
+#selected {
+  margin-top: 6px;
+  color: #beb8c9;
+  font-size: 13px;
+}
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+dialog {
+  width: min(880px, 94vw);
+  background: #201c25;
+  color: #faf8ff;
+  border: 1px solid #574c64;
+  border-radius: 10px;
+}
+dialog::backdrop {
+  background: #000a;
+}
+dialog video {
+  width: 100%;
+  max-height: 70vh;
+  margin-top: 8px;
+}
+@media (max-width: 700px) {
+  header {
+    flex-wrap: wrap;
+  }
+  #stage {
+    height: 36vh;
+  }
+  .track {
+    grid-template-columns: 60px minmax(0, 1fr);
+  }
+}
