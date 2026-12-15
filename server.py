@@ -24,12 +24,14 @@ from PIL import Image, ImageOps
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from engine import APP_MODELS, MODEL_DIR, Engine, INPUT, OUTPUT, PORT, RUNTIME, URL, check_models, media_tool
+from engine import (APP_MODELS, MODEL_DIR, Engine, GPU_MEMORY_ERROR, INPUT, INTERRUPTED_ERROR, OUTPUT, PORT, RUNTIME, URL,
+                    execution_errors, media_tool, model_present)
 from modelhub import ModelHub
-from repairs import Repairs
+from repairs import Repairs, belongs_to_project
+from source_studio import SOURCE_NAME, available_project
 from repair_timeline import base_token, original_output
 from workflow import (HISTORY, MASK_SETTINGS, RANGE_FIELDS, POINT_FIELDS, MAX_FRAMES, MODELS, PROMPT, ROOT, WINDOWS,
-                      PROMPTS, build_workflow, estimate, reference_nodes, sample_frames, validate_settings)
+                      PROMPTS, build_workflow, detection_prompt, estimate, reference_nodes, sample_frames, validate_settings)
 
 LOG = logging.getLogger(__name__)
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv"}
@@ -38,6 +40,7 @@ IMAGE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP"
 VIDEO_FORMAT_OPTIONS = ["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm"]
 INPUT_NAME = re.compile(r"[a-f0-9]{32}\.(?:mp4|mov|webm|mkv|png|jpe?g|webp)")
 RESULT_NAME = re.compile(r"Swap_[0-9]{5,}_\.mp4")
+STAGED_VIDEO = re.compile(r"[0-9a-f]{32}_[0-9]{5,}_\.mp4")
 EDITOR_NAME = re.compile(r"Swap_(?:Clip|Timeline|Sequence)_[0-9a-f]{32}\.mp4")
 HASH = re.compile(r"[a-f0-9]{64}")
 ACTIVE = {"queued", "running", "cancelling"}
@@ -253,6 +256,8 @@ def mask_key(source, settings):
     params = [source["name"], *(settings[key] for key in MASK_SETTINGS)]
     if settings.get("operation") == "motion":
         params.append("full-frame-motion")
+    elif settings["selection"] != "point":
+        params.append(detection_prompt(settings["subject"]))
     if settings.get("clip_start") or settings.get("clip_end") is not None:
         params.extend(settings.get(key) for key in RANGE_FIELDS)
     if settings["selection"] == "point":
@@ -450,11 +455,10 @@ def progress(job, event, data):
 
 
 def error_message(history, subject):
-    status = history.get("status", {})
-    messages = [data.get("exception_message", "") for name, data in status.get("messages", []) if name == "execution_error"]
+    messages = execution_errors(history)
     text = " ".join(messages).lower()
-    if "out of memory" in text or "cuda error: memory" in text:
-        return "Ran out of graphics memory. Use 480 quality, a shorter window, or a shorter clip."
+    if messages and messages[0] in (GPU_MEMORY_ERROR, INTERRUPTED_ERROR):
+        return messages[0]
     if "outside the detected" in text:
         return "The point missed the detected person. Click inside their torso or choose a clearer frame."
     if "no subject" in text or "no masks" in text or "no match" in text:
@@ -488,6 +492,21 @@ def store_masks(job, outputs):
     return samples
 
 
+def next_result_path():
+    numbers = (int(path.stem.split("_")[1]) for path in OUTPUT.glob("Swap_*")
+               if RESULT_NAME.fullmatch(path.with_suffix(".mp4").name))
+    return OUTPUT / f"Swap_{max(numbers, default=0) + 1:05d}_.mp4"
+
+
+def discard_staged_videos(prefix=""):
+    for path in (OUTPUT / "swap_work").glob(prefix + "*.mp4"):
+        if STAGED_VIDEO.fullmatch(path.name):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                LOG.warning("Could not remove unfinished render %s", path.name)
+
+
 async def complete_job(engine, job, history):
     outputs = history["outputs"]
     masks = [] if job["settings"].get("operation") == "motion" else store_masks(job, outputs)
@@ -497,12 +516,23 @@ async def complete_job(engine, job, history):
         job["masks"] = masks
         return
     files = outputs.get("save", {}).get("images", [])
-    if not files or files[0].get("type") != "output" or files[0].get("subfolder"):
+    if not files or files[0].get("type") != "output" or files[0].get("subfolder") != "swap_work":
         raise RuntimeError("The generation returned no MP4.")
-    path = local_file(OUTPUT, files[0]["filename"], RESULT_NAME)
+    staged = local_file(OUTPUT / "swap_work", files[0]["filename"], STAGED_VIDEO)
+    if not staged.name.startswith(job["id"] + "_"):
+        raise RuntimeError("The rendered file belongs to a different job.")
+    result = await asyncio.to_thread(probe_video, staged)
+    # The source can decode to fewer frames than its container duration predicts.
+    reports = outputs.get("finish", {}).get("h3_relay_report", [])
+    expected = json.loads(reports[0]).get("delivered_frames") if reports else None
+    if (not result["frames"] or (expected is not None and result["frames"] != expected)
+            or abs(result["fps"] - 24) > 0.001 or (job["source"].get("has_audio") and not result["has_audio"])):
+        raise ValueError("The rendered MP4 is incomplete.")
+    path = next_result_path()
     try:
-        result = await asyncio.to_thread(probe_video, path)
-        await asyncio.to_thread(video_poster, path, path.with_suffix(".webp"))
+        await asyncio.to_thread(video_poster, staged, path.with_suffix(".webp"))
+        if job["state"] == "cancelling":
+            raise InterruptedError()
         record = {
             "name": path.name, "ai_edited": True, "created": time.time(),
             "source": job["source"], "reference": job["reference"], "settings": job["settings"],
@@ -513,8 +543,10 @@ async def complete_job(engine, job, history):
             **({"batch": job["batch"]} if "batch" in job else {}),
         }
         save_json(path.with_suffix(".json"), record)
-    except Exception:
-        for suffix in (".mp4", ".webp", ".json.tmp"):
+        # History only sees the video after its poster and settings are ready.
+        staged.rename(path)
+    except BaseException:
+        for suffix in (".json", ".webp", ".json.tmp"):
             path.with_suffix(suffix).unlink(missing_ok=True)
         raise
     job.update(output=record, url=f"/library/{path.name}")
@@ -537,22 +569,28 @@ async def work(state):
                 else:
                     graph = build_workflow(job["source"]["name"], job["reference"]["name"] if job["reference"] else None,
                                            job["settings"], job["estimate"]["frames"], job["kind"] == "mask")
-                    if job["kind"] == "swap" and job["settings"].get("operation") != "motion":
-                        graph["repair_masks"] = original_output(base_token(job))
+                    if job["kind"] == "swap":
+                        graph["save"]["inputs"]["filename_prefix"] = "swap_work/" + job["id"]
+                        if job["settings"].get("operation") != "motion":
+                            graph["repair_masks"] = original_output(base_token(job))
                     history = await engine.execute(graph, job, progress)
+                    if job["state"] == "cancelling":
+                        raise InterruptedError()
                     if history.get("status", {}).get("completed"):
                         await complete_job(engine, job, history)
-                    elif job["state"] == "cancelling":
-                        job["state"] = "cancelled"
-                        continue
                     else:
                         job.update(state="failed", error=error_message(history, job["settings"]["subject"]))
                         continue
                 job.update(state="complete", phase="Finish", percent=100)
             except Exception as exc:
+                if job["state"] == "cancelling":
+                    job.update(state="cancelled", phase="Cancelled")
+                    continue
                 LOG.exception("Job %s failed", job["id"])
                 job.update(state="failed", error=str(exc)[:350] if job["kind"]=="repair" else "The swap failed. See comfy.log.")
             finally:
+                if job["kind"] == "swap" and job["state"] != "complete":
+                    discard_staged_videos(job["id"])
                 job["finished"] = time.time()
                 state["running"] = None
         state["wake"].clear()
@@ -560,34 +598,48 @@ async def work(state):
 
 def publish_editor_output(video, kind, base, key, frames, start=0):
     """Keep immutable playback copies independent of timeline revisions and undo."""
-    identity = hashlib.sha256(f"{base['name']}/{kind}/{key}".encode()).hexdigest()[:32]
-    target = OUTPUT / f"Swap_{kind}_{identity}.mp4"
+    def export_path(identity):
+        digest = hashlib.sha256(identity.encode()).hexdigest()[:32]
+        return OUTPUT / f"Swap_{kind}_{digest}.mp4"
+
+    legacy_key = f"{base['name']}/{kind}/{key}"
+    legacy = export_path(legacy_key)
+    target = export_path(f"{legacy_key}/{base['created']}")
+    if legacy.is_file() and legacy.with_suffix(".json").is_file():
+        if belongs_to_project(read_json(legacy.with_suffix(".json")), base):
+            target = legacy
     sidecar = target.with_suffix(".json")
-    if sidecar.exists() and target.is_file():
+    if sidecar.is_file() and target.is_file():
         record = read_json(sidecar)
+        if not belongs_to_project(record, base):
+            raise ValueError("This export belongs to a different project.")
         if kind == "Clip" and "take" not in record:
             record.update(take=key, start=start)
             save_json(sidecar, record)
         return record
-    if not target.is_file():
-        try:
-            os.link(video, target)
-        except OSError:
-            partial = target.with_suffix(".partial")
-            try:
-                shutil.copyfile(video, partial)
-                partial.replace(target)
-            finally:
-                partial.unlink(missing_ok=True)
-    video_poster(target, target.with_suffix(".webp"))
     record = dict(name=target.name, kind=kind, ai_edited=True, created=time.time(), project=base["name"],
+                  project_created=base["created"],
                   source=base["source"], settings=base["settings"],
                   result={**base["result"], "duration": frames / 24, "frames": frames})
     if kind == "Clip":
         record.update(take=key, start=start)
     if kind == "Sequence":
         record["result"]["has_audio"] = True
-    save_json(sidecar, record)
+    partial = target.with_suffix(".partial.mp4")
+    poster = target.with_suffix(".webp")
+    try:
+        partial.unlink(missing_ok=True)
+        try:
+            os.link(video, partial)
+        except OSError:
+            shutil.copyfile(video, partial)
+        video_poster(partial, poster)
+        save_json(sidecar, record)
+        partial.replace(target)
+    except Exception:
+        for path in (partial, poster, sidecar, sidecar.with_suffix(".json.tmp")):
+            path.unlink(missing_ok=True)
+        raise
     return record
 
 
@@ -598,7 +650,13 @@ def library_records():
         if not (RESULT_NAME.fullmatch(path.name) or EDITOR_NAME.fullmatch(path.name)) or not path.is_file():
             continue
         try:
-            records.append(read_json(sidecar))
+            record = read_json(sidecar)
+            if (not isinstance(record, dict) or record.get("name") != path.name
+                    or not isinstance(record.get("created"), (float, int))
+                    or not all(isinstance(record.get(k), dict) for k in ("source", "settings", "result"))
+                    or not record["source"].get("name")):
+                raise ValueError("Incomplete result metadata")
+            records.append(record)
         except (OSError, ValueError):
             LOG.warning("Could not read result %s", sidecar.name)
     return sorted(records, key=lambda record: record["created"], reverse=True)
@@ -610,7 +668,19 @@ async def library(request):
     except ValueError as exc:
         raise web.HTTPBadRequest(text="Invalid library offset.") from exc
     records = await asyncio.to_thread(library_records)
-    return web.json_response({"items": records[offset:offset+24], "more": offset + 24 < len(records)})
+    items = records[offset:offset+24]
+    projects = {record["name"]: record for record in records if not record.get("kind")}
+    for item in items:
+        if not item.get("kind"):
+            continue
+        name = item.get("project") or ""
+        if SOURCE_NAME.fullmatch(name):
+            available = available_project(name) is not None
+        else:
+            base = projects.get(name)
+            available = bool(base and belongs_to_project(item, base))
+        item["project_available"] = available
+    return web.json_response({"items": items, "more": offset + 24 < len(records)})
 
 
 def result_record(name):
@@ -693,26 +763,28 @@ def stop_loop():
     raise web.GracefulExit()
 
 
-# "Download models": into the shared ComfyUI models folder. If a shared file exists with a different
-# size, Swap keeps it and downloads its own copy into .runtime/models (same rule as install.ps1).
+# Keep an existing shared model intact when Swap needs its own verified copy.
 def model_target(entry):
     shared = MODEL_DIR / entry["path"]
-    return APP_MODELS / entry["path"] if shared.is_file() and shared.stat().st_size != entry["size"] else shared
+    overlay = APP_MODELS / entry["path"]
+    if shared.exists() or overlay.exists() or overlay.with_suffix(overlay.suffix + ".partial").exists():
+        return overlay
+    return shared
 
 
 MODEL_HUB = ModelHub(MODEL_DIR, [{**model, "size": model["bytes"]} for model in MODELS], target=model_target,
-                     present=lambda entry: Path(entry["path"]).name not in check_models())
+                     present=model_present)
 
 
 async def models_status(request):
-    return web.json_response(MODEL_HUB.status())
+    return web.json_response(await asyncio.to_thread(MODEL_HUB.status))
 
 
 async def models_download(request):
     if request.remote not in ("127.0.0.1", "::1"):
         raise web.HTTPForbidden(text="Only the server PC can download models.")
-    MODEL_HUB.start()
-    return web.json_response(MODEL_HUB.status())
+    await asyncio.to_thread(MODEL_HUB.start)
+    return web.json_response(await asyncio.to_thread(MODEL_HUB.status))
 
 
 async def stop(request):
@@ -737,6 +809,8 @@ async def lifecycle(app):
     loop.set_exception_handler(quiet_resets)
     await asyncio.to_thread(state["repairs"].recover_clips)
     await state["engine"].open()
+    if state["engine"].process:
+        discard_staged_videos()
     worker = asyncio.create_task(work(state))
     try:
         yield

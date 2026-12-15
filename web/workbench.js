@@ -69,7 +69,8 @@ function drawNodes() {
 
 function updateSourceShelf(items, reset) {
   if (reset) shelfSources.clear();
-  for (const {source: clip} of items) {
+  for (const {source: clip, project_available} of items) {
+    if (project_available === false) continue;
     if (shelfSources.size >= 4) break;
     if (clip?.url && clip.poster) shelfSources.set(clip.name, clip);
   }

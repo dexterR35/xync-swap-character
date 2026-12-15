@@ -1,5 +1,6 @@
 """Launch and communicate with the app's private ComfyUI process."""
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -7,6 +8,7 @@ import re
 import shutil
 import socket
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 
@@ -34,6 +36,9 @@ REQUIRED_NODES = (
     "XyncRepairTrack", "XyncRepairWriteMasks", "XyncRepairLoadMask",
 )
 LOG = logging.getLogger(__name__)
+GPU_MEMORY_ERROR = ("GPU memory ran out. Try 480 · Fast, shorten the selected range, "
+                    "or reduce Window frames under Advanced.")
+INTERRUPTED_ERROR = "Rendering was interrupted. Retry the job when the engine is ready."
 
 
 def media_tool(name):
@@ -52,15 +57,61 @@ def version(path):
     return "unknown"
 
 
+def installer_checks():
+    try:
+        entries = json.loads((RUNTIME / "verified-models.json").read_text(encoding="utf-8-sig"))
+        return {Path(row["path"]): (int(row["ticks"]), row["sha256"].lower()) for row in entries}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+_installed = installer_checks()
+_checks = {}
+_check_lock = threading.Lock()
+
+
+def model_present(model):
+    overlay = APP_MODELS / model["path"]
+    path = overlay if overlay.is_file() else MODEL_DIR / model["path"]
+    if path != overlay and overlay.with_suffix(overlay.suffix + ".partial").is_file():
+        return False
+    try:
+        with _check_lock:
+            info = path.stat()
+            if info.st_size != model["bytes"]:
+                return False
+            stamp = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            cached = _checks.get(path)
+            if cached and cached[0] == stamp:
+                return cached[1] == model["sha256"].lower()
+            # Install.bat records UTC ticks (100 ns since 0001-01-01) after hashing.
+            ticks = info.st_mtime_ns // 100 + 621355968000000000
+            if _installed.pop(path, None) == (ticks, model["sha256"].lower()):
+                digest = model["sha256"].lower()
+            else:
+                with path.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            _checks[path] = (stamp, digest)
+            return digest == model["sha256"].lower()
+    except OSError:
+        return False
+
+
 def check_models():
-    unavailable = []
-    for model in MODELS:
-        overlay = APP_MODELS / model["path"]
-        partial = overlay.with_suffix(overlay.suffix + ".partial")
-        path = overlay if overlay.is_file() else MODEL_DIR / model["path"]
-        if (partial.is_file() and not overlay.is_file()) or not path.is_file() or path.stat().st_size != model["bytes"]:
-            unavailable.append(path.name)
-    return unavailable
+    return [Path(model["path"]).name for model in MODELS if not model_present(model)]
+
+
+def execution_errors(history):
+    errors = [data for event, data in history.get("status", {}).get("messages", [])
+              if event == "execution_error"]
+    for data in errors:
+        detail = f"{data.get('exception_type', '')} {data.get('exception_message', '')}".lower()
+        if any(marker in detail for marker in ("outofmemoryerror", "out of memory", "cuda error: memory",
+                                                "cuda_error_out_of_memory", "allocation on device")):
+            return [GPU_MEMORY_ERROR]
+    if any(event == "execution_interrupted" for event, _ in history.get("status", {}).get("messages", [])):
+        return [INTERRUPTED_ERROR]
+    return [str(data.get("exception_message", "")) for data in errors]
 
 
 class Engine:
@@ -72,6 +123,7 @@ class Engine:
         self.versions = {"comfyui": version(COMFY / "comfyui_version.py"),
                          "h3_relay": version(RELAY / "pyproject.toml")}
         self.gpu = {}
+        self._status_task = None
 
     async def open(self):
         for folder in (INPUT, OUTPUT, RUNTIME / "user", RUNTIME / "temp", RUNTIME / "masks"):
@@ -140,7 +192,12 @@ class Engine:
             return None if route in {"/queue", "/interrupt"} and payload is not None else await response.json()
 
     async def status(self):
-        missing = check_models()
+        if self._status_task is None or self._status_task.done():
+            self._status_task = asyncio.create_task(self._read_status())
+        return await asyncio.shield(self._status_task)
+
+    async def _read_status(self):
+        missing = await asyncio.to_thread(check_models)
         issue = self.error
         if self.process and self.process.returncode is not None:
             issue = "ComfyUI stopped. See comfy.log."
@@ -172,7 +229,7 @@ class Engine:
             "replacement_ready": available and not (set(missing) - {"sam3.1_multiplex_fp16.safetensors"}),
             "ready": available and not missing,
             "mask_ready": available and "sam3.1_multiplex_fp16.safetensors" not in missing,
-            "message": issue or ("Missing model files. Run Install.bat." if missing else "Engine ready"),
+            "message": issue or ("Missing or damaged models. Use Download models." if missing else "Engine ready"),
             "missing_models": missing,
             "gpu": self.gpu.get("name"), "vram_bytes": vram,
             "default_quality": "768" if vram >= 20 * 1024**3 else "480",
@@ -192,8 +249,8 @@ class Engine:
                 await self.cancel(prompt)
             while self.process.returncode is None:
                 try:
-                    message = await ws.receive(timeout=1)
-                except TimeoutError:
+                    message = None if ws.closed else await ws.receive(timeout=1)
+                except (TimeoutError, aiohttp.ClientConnectionError):
                     message = None
                 if message and message.type == aiohttp.WSMsgType.TEXT:
                     event = message.json()
@@ -206,16 +263,17 @@ class Engine:
                         continue
                 try:
                     history = (await self.request(f"/history/{prompt}")).get(prompt)
+                    if history:
+                        return history
+                    if ws.closed or job["state"] == "cancelling":
+                        queue = await self.request("/queue")
+                        if not any(item[1] == prompt for key in ("queue_running", "queue_pending") for item in queue[key]):
+                            # The run may have finished between the history and queue reads.
+                            return (await self.request(f"/history/{prompt}")).get(prompt, {})
                 except (TimeoutError, aiohttp.ClientConnectionError):
                     # ComfyUI can stall HTTP while loading models; keep polling instead of failing the job.
                     await asyncio.sleep(1)
                     continue
-                if history:
-                    return history
-                if job["state"] == "cancelling":
-                    queue = await self.request("/queue")
-                    if not any(item[1] == prompt for key in ("queue_running", "queue_pending") for item in queue[key]):
-                        return {}
                 if ws.closed:
                     await asyncio.sleep(1)
         raise RuntimeError("The engine exited during the job.")

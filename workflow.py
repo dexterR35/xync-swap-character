@@ -158,6 +158,12 @@ def sample_frames(frames):
     return sorted({0, (frames - 1) // 3, 2 * (frames - 1) // 3, frames - 1})
 
 
+def detection_prompt(subject):
+    # SAM3 defaults to one match per category. Keep explicit user limits.
+    parts = [part.strip() for part in subject.split(",") if part.strip()]
+    return ", ".join(part if re.search(r":\s*\d+(?:\.\d+)?$", part) else part + ":16" for part in parts)
+
+
 def build_workflow(source, reference, settings, frames, mask_only=False):
     graph = json.loads((ROOT / "workflows" / "character-swap-api.json").read_text(encoding="utf-8"))
     graph["source"]["inputs"]["file"] = source
@@ -168,7 +174,7 @@ def build_workflow(source, reference, settings, frames, mask_only=False):
         ("expand_mask", ("expansion_px",)),
     ):
         graph[node]["inputs"].update({key: settings[key] for key in keys})
-    graph["subject"]["inputs"]["text"] = settings["subject"]
+    graph["subject"]["inputs"]["text"] = detection_prompt(settings["subject"])
     del graph["mask_preview"]
     if mask_only:
         graph = {key: graph[key] for key in MASK_NODES}
@@ -185,10 +191,11 @@ def build_workflow(source, reference, settings, frames, mask_only=False):
             "video": ["source", 0], "start_time": settings.get("clip_start", 0),
             "duration": frames / 24, "strict_duration": False,
         }}
-        graph["prepare"]["inputs"].update(video=["slice", 0], duration_seconds=min(MAX_FRAMES / 24, (frames + 1e-8) / 24))
+        # H3 caps its duration field at 149.66 s. At 3592 frames, use the
+        # complete slice so the rounded limit cannot reject or drop the last frame.
+        duration = 0.0 if frames == MAX_FRAMES else (frames + 1e-8) / 24
+        graph["prepare"]["inputs"].update(video=["slice", 0], duration_seconds=duration)
     if settings["selection"] == "point":
-        # Native SAM3's plain text prompt returns a single match by default.
-        graph["subject"]["inputs"]["text"] = f"{settings['subject']}:16"
         graph["first_frame"]["inputs"]["batch_index"] = settings["anchor_frame"]
         for key in ("select", "mask", "recover"):
             del graph[key]

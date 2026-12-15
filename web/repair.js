@@ -44,7 +44,7 @@ const scope = () => ({
   people: people.map(({extra_references, prompt, ...p}) => ({
     ...p,
     reference: p.role === "replace" ? p.reference : null,
-    ...(p.role === "replace" && extra_references?.length ? {extra_references} : {}),
+    ...(p.role === "replace" && p.reference && extra_references?.length ? {extra_references} : {}),
     ...(p.role === "replace" && prompt ? {prompt} : {}),
     keys: p.keys
       .filter((k) => k.frame >= start && k.frame < end)
@@ -804,7 +804,8 @@ $("ref-file").onchange = async (e) => {
   const files = Array.from(e.target.files);
   if (!files.length) return;
   const p = person();
-  if (photos(p).length + files.length > 9) {
+  const supporting = p.extra_references || [];
+  if (Number(Boolean(p.reference)) + supporting.length + files.length > 9) {
     tell("Each person can use up to nine photos. Remove a photo or choose fewer files.", true);
     e.target.value = "";
     return;
@@ -819,7 +820,9 @@ $("ref-file").onchange = async (e) => {
       });
       if (!r.ok) throw Error(await r.text());
       const rec = await r.json();
-      setPhotos(p, [...photos(p), rec.name]);
+      // The source editor can receive supporting photos before the main reference.
+      if (p.reference) setPhotos(p, [...photos(p), rec.name]);
+      else p.reference = rec.name;
       uploadedNames[rec.name] = rec.original_name;
     }
     tell("Reference selected for person " + (people.indexOf(p) + 1) + ".");
@@ -980,14 +983,26 @@ document.addEventListener("keydown", (e) => {
     $(e.key.toLowerCase() === "i" ? "mark-in" : "mark-out").click();
   }
 });
+async function latestProject() {
+  let offset = 0;
+  while (true) {
+    const {items, more} = await api("/library?offset=" + offset);
+    const item = items.find(entry => !entry.kind || (entry.project && entry.project_available !== false));
+    if (item) return item.project || item.name;
+    if (!more || !items.length) break;
+    offset += items.length;
+  }
+  const projects = await api("/studio/projects");
+  return projects[0]?.name;
+}
+
 async function init() {
   if (!baseName) {
-    const { items } = await api("/library?offset=0");
-    if (!items.length) {
-      $("loading").textContent="Render a swap first, then open its repair timeline from History.";
+    baseName = await latestProject();
+    if (!baseName) {
+      $("loading").textContent = "Choose a source video and open the character and mask editor, or open a swap from History.";
       return;
     }
-    baseName = items[0].project || items[0].name;
     history.replaceState(null, "", "/repair?base=" + encodeURIComponent(baseName));
   }
   project = await api(prefix());

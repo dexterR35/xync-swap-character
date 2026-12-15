@@ -27,6 +27,9 @@ def original_video(media, source, settings, size, target, contain=False):
             "reset_sar=1:flags=lanczos,setsar=1"
         )
     duration = f"{frames / 24:.9f}"
+    # H3 adds silent audio to swaps made from silent sources. Match that stream
+    # when rebuilding the original footage for playback and sequence exports.
+    add_silence = not contain and size.get("has_audio") and source.get("has_audio") is False
     media(
         "ffmpeg",
         [
@@ -38,10 +41,11 @@ def original_video(media, source, settings, size, target, contain=False):
             str(settings.get("clip_start", 0)),
             "-i",
             str(INPUT / source["name"]),
+            *(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"] if add_silence else []),
             "-map",
             "0:v:0",
             "-map",
-            "0:a:0?",
+            "1:a:0" if add_silence else "0:a:0?",
             "-vf",
             f"setpts=PTS-STARTPTS,fps=24,tpad=stop_mode=clone:stop=2,trim=end_frame={frames},{scale}",
             "-af",
@@ -74,9 +78,43 @@ def path_for(name):
     return SOURCES / name[:-4] / "source.mp4"
 
 
-def records():
+def matches_parent(child, base):
+    parent = child.get("parent_edit") or {}
+    if parent.get("name") != base["name"]:
+        return False
+    # Older frozen ranges only stored the name. A replacement with the same
+    # filename must have been created after the frozen range.
+    if "created" not in parent:
+        return base["created"] <= child["created"]
+    return parent["created"] == base["created"]
+
+
+def available_project(name):
+    if not SOURCE_NAME.fullmatch(name):
+        return None
+    video = path_for(name)
+    if not video.is_file():
+        return None
+    try:
+        base = json.loads(video.with_name("base.json").read_text(encoding="utf-8"))
+        if (base["name"] == name and base["source_project"] and base["mask_key"]
+                and isinstance(base["created"], (int, float)) and isinstance(base["settings"], dict)
+                and base["source"]["name"] and isinstance(base["source"]["original_name"], str)
+                and isinstance(base["result"]["frames"], int) and base["result"]["frames"] > 0):
+            return base
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return None
+
+
+def records(*, available_only=False):
     for path in SOURCES.glob("Source_*/base.json"):
-        yield json.loads(path.read_text(encoding="utf-8"))
+        if available_only:
+            if base := available_project(path.parent.name + ".mp4"):
+                yield base
+        else:
+            # Upload cleanup needs every reference, even if a project's video is missing.
+            yield json.loads(path.read_text(encoding="utf-8"))
 
 
 async def create(studio, request):

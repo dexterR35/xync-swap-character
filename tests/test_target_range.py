@@ -33,6 +33,26 @@ class TargetRangeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             estimate(self.source, settings)
 
+    def test_maximum_trim_uses_entire_slice_within_relay_duration_limit(self):
+        settings = validate_settings(dict(clip_start=.125, clip_end=149.8))
+        frames = estimate({**self.source, "duration": 150}, settings)["frames"]
+        self.assertEqual(frames, 3592)
+        for preview in (True, False):
+            graph = build_workflow("source.mp4", "ref.png", settings, frames, mask_only=preview)
+            self.assertEqual(graph["slice"]["inputs"]["duration"], frames / 24)
+            self.assertEqual(graph["prepare"]["inputs"]["duration_seconds"], 0)
+
+    def test_automatic_selection_receives_multiple_candidates_in_preview_and_render(self):
+        for selection in ("largest", "leftmost", "rightmost", "index"):
+            settings = validate_settings(dict(selection=selection, index=2))
+            for preview in (True, False):
+                graph = build_workflow("source.mp4", "ref.png", settings, 24, mask_only=preview)
+                self.assertEqual(graph["subject"]["inputs"]["text"], "person:16")
+                self.assertTrue(graph["detect"]["inputs"]["individual_masks"])
+                self.assertEqual(graph["select"]["inputs"]["selection"], selection)
+                if selection == "index":
+                    self.assertEqual(graph["select"]["inputs"]["index"], 2)
+
     def test_old_length_and_automatic_selection(self):
         settings = validate_settings(dict(duration_seconds=10))
         frames = estimate(self.source, settings)["frames"]

@@ -18,6 +18,21 @@ from workflow import validate_settings
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
 class OutputTests(unittest.IsolatedAsyncioTestCase):
+    async def test_original_of_silent_source_matches_swap_audio_layout(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(source_studio, "INPUT", root))
+        source = root / "silent.mp4"
+        server.media("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=blue:s=64x64:r=24:d=1",
+                                "-c:v", "libx264", str(source)], 30)
+        meta = server.probe_video(source)
+        self.assertFalse(meta["has_audio"])
+        base = dict(source=dict(name=source.name, **meta), settings={}, result=dict(meta, has_audio=True))
+        editor = server.create_app()[server.STATE]["sequence_editor"]
+        video = await editor.ensure_original(base, root)
+        original = server.probe_video(video)
+        self.assertTrue(original["has_audio"])
+        self.assertEqual(original["frames"], 24)
+
     async def test_generated_range_is_applied_and_can_be_reused_or_undone(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         out = root / "output"

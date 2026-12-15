@@ -25,6 +25,8 @@ let renderSourceJob;
 let previewPausedByUser = false;
 let offset = 0, more = true, libraryGeneration = 0, loadingHistory = false;
 let observedQueue = "", queueVisible = false;
+let selectedDraft, pendingSeek = null;
+let loadingEngine = false, loadingQueue = false, pollingJob = false;
 
 async function request(path, options) {
   const response = await fetch(path, options);
@@ -78,6 +80,11 @@ function applySettings(values) {
   for (const [key, value] of Object.entries(values)) {
     if (key === "clip_end" || key === "clip_start") continue;
     const field = form.elements.namedItem(key);
+    // History and the queue can load before /status supplies the full list of sizes.
+    if ((key === "window_frames" || key === "history_frames") && !engine[key]
+        && !Array.from(field.options).some(option => option.value === String(value))) {
+      field.add(new Option(value, value));
+    }
     if (field) field.value = value;
   }
   for (const id of ["build-subject", "build-character", "build-keep"]) $(id).value = "";
@@ -87,6 +94,12 @@ function applySettings(values) {
 function signature() {
   const values = settings();
   return JSON.stringify([source?.name, ...maskFields.map((key) => values[key])]);
+}
+
+function draftState() {
+  return JSON.stringify([source?.name, reference?.name, settings(), $("versions").value,
+    variantImages.map(image => image.name), $("build-subject").value,
+    $("build-character").value, $("build-keep").value]);
 }
 
 function validateTimeline() {
@@ -212,6 +225,7 @@ request("/studio/projects").then((items) => {
 
 function setMedia(player, value) {
   if ((player.getAttribute("src") || "") === (value || "")) return;
+  if (player === sourcePlayer || player === resultPlayer) pendingSeek = null;
   if (value) player.src = value;
   else player.removeAttribute("src");
   player.load();
@@ -360,12 +374,13 @@ function clock() {
 function setMode(next) {
   if ((["result", "compare"].includes(next) && !result) || (next === "mask" && !masks.length)) next = "source";
   const start = result?.settings?.clip_start || 0;
-  let time = clock().currentTime || 0;
+  let time = pendingSeek ?? clock().currentTime ?? 0;
   if (mode === "source" && next !== "source") time = Math.max(0, time - start);
   else if (mode !== "source" && next === "source") time += start;
   sourcePlayer.pause();
   resultPlayer.pause();
   mode = next;
+  pendingSeek = null;
   updateModes();
   if (mode !== "mask") seek(time);
   resetZoom();
@@ -485,9 +500,13 @@ function formatSeconds(seconds) {
 
 function seek(time) {
   const player = clock();
-  if (!Number.isFinite(player.duration)) return;
+  if (!Number.isFinite(player.duration) || (mode === "compare" && !Number.isFinite(sourcePlayer.duration))) {
+    pendingSeek = time;
+    return;
+  }
+  pendingSeek = null;
   player.currentTime = Math.max(0, Math.min(time, player.duration));
-  if (mode === "compare" && Number.isFinite(sourcePlayer.duration)) {
+  if (mode === "compare") {
     sourcePlayer.currentTime = Math.min((result?.settings?.clip_start || 0) + player.currentTime, sourcePlayer.duration);
   }
   updateTransport();
@@ -497,7 +516,8 @@ function updateTransport() {
   if (mode === "mask") return;
   const player = clock();
   const timeline = $("timeline");
-  timeline.disabled = !Number.isFinite(player.duration);
+  timeline.disabled = !Number.isFinite(player.duration) || (mode === "compare" && !Number.isFinite(sourcePlayer.duration));
+  $("play").disabled = $("previous").disabled = $("next").disabled = timeline.disabled;
   timeline.max = timeline.disabled ? 0 : player.duration;
   timeline.value = player.currentTime || 0;
   const duration = mode === "source" ? source?.duration : result?.result.duration;
@@ -507,7 +527,7 @@ function updateTransport() {
 }
 
 async function togglePlay() {
-  if (mode === "mask" || !source) return;
+  if (mode === "mask" || !source || $("play").disabled) return;
   const player = clock();
   if (!player.paused) {
     player.pause();
@@ -545,6 +565,9 @@ function stepFrame(direction) {
 }
 
 for (const player of [sourcePlayer, resultPlayer]) {
+  player.addEventListener("loadedmetadata", () => {
+    if (pendingSeek !== null) seek(pendingSeek);
+  });
   for (const event of ["loadedmetadata", "durationchange", "timeupdate", "play", "pause", "ended"]) {
     player.addEventListener(event, updateTransport);
   }
@@ -584,6 +607,7 @@ $("apply-prompt").onclick = () => {
     "<Picture 1>." + (details ? " Reference details: " + details + "." : "")) + (keep ? " " + keep : "");
 };
 form.addEventListener("input", (event) => {
+  if (event.target === $("timeline")) return;
   if (event.target.name === "resolution") chosenQuality = true;
   if (["clip_start", "clip_end", "resolution"].includes(event.target.name)) targetPoint = null;
   updateSettings();
@@ -594,6 +618,7 @@ async function startJob(kind) {
   if (kind === "swap" && !$("seed").value) rollSeed();
   const versions = kind === "swap" ? Number($("versions").value) : 1;
   const data = {...settings(), source: source.name, reference: reference?.name, versions};
+  const submittedDraft = draftState();
   if (versions > 1) data.variant_references = variantImages.slice(0, versions - 1).map(image => image.name);
   busy = true;
   controls();
@@ -603,7 +628,7 @@ async function startJob(kind) {
     const job = versions > 1 ? response.items[0] : response;
     notify(versions > 1 ? versions + " versions queued." : "");
     if (versions > 1) { showHistory(true); setPanel(true); }
-    selectJob(job, false);
+    if (source?.name === job.source.name) selectJob(job, false, submittedDraft);
     await loadQueue();
   } catch (error) {
     showError(error);
@@ -626,7 +651,7 @@ function clearSelection() {
   updateModes();
 }
 
-function selectJob(job, restore = true) {
+function selectJob(job, restore = true, submittedDraft) {
   if (restore) {
     setResult(null);
     setMasks([]);
@@ -636,6 +661,7 @@ function selectJob(job, restore = true) {
     setMode("source");
   }
   activeId = job.id;
+  selectedDraft = submittedDraft ?? draftState();
   store.set("swap-active", activeId);
   showJob(job);
 }
@@ -650,14 +676,15 @@ function showJob(job) {
       if (job.kind === "mask") {
         const jobSignature = JSON.stringify([job.source.name, ...maskFields.map((key) => job.settings[key] ?? null)]);
         if (jobSignature !== signature()) {
-          notify("Mask ready. Use Find person to check the current settings.");
+          notify("Mask ready. Use Preview mask to check the current settings.");
           return;
         }
         setMasks(job.masks);
         setMode("mask");
         notify(job.cached ? "Loaded saved mask preview." : "Mask preview ready.");
       } else {
-        openResult(job.output);
+        if (!uploading.size && selectedDraft === draftState()) openResult(job.output);
+        else notify("Swap complete. Open it from History.");
         loadHistory(true);
       }
     }
@@ -749,7 +776,8 @@ $("cancel").onclick = () => { if (activeId) cancelJob(activeId); };
 
 async function pollSelected() {
   const id = activeId;
-  if (!id) return;
+  if (!id || pollingJob) return;
+  pollingJob = true;
   try {
     const job = await request("/jobs/" + id);
     if (activeId === id) showJob(job);
@@ -757,10 +785,14 @@ async function pollSelected() {
     if (activeId !== id) return;
     if (error.status === 404) clearSelection();
     showError(error);
+  } finally {
+    pollingJob = false;
   }
 }
 
 async function loadQueue() {
+  if (loadingQueue) return;
+  loadingQueue = true;
   try {
     const {items} = await request("/jobs");
     $("queue-count").textContent = items.length;
@@ -778,6 +810,8 @@ async function loadQueue() {
     )));
   } catch {
     $("queue-empty").textContent = "Queue unavailable.";
+  } finally {
+    loadingQueue = false;
   }
 }
 
@@ -787,9 +821,11 @@ function openResult(item) {
     const preview = el("video", {class: "editor-output-preview", controls: true, playsinline: true, src: url});
     const dialog = modal({title: item.kind + " · " + item.source.original_name, wide: true, onClose: () => preview.pause()});
     const route = item.kind === "Sequence" ? "/cut" : "/repair";
-    dialog.body.append(preview, el("a", {class: "btn btn--primary", href: url + "?download=1", download: item.name, text: "Download MP4"}),
-      el("a", {class: "btn btn--outline", href: route + "?base=" + encodeURIComponent(item.project) +
+    dialog.body.append(preview, el("a", {class: "btn btn--primary", href: url + "?download=1", download: item.name, text: "Download MP4"}));
+    if (item.project && item.project_available !== false) {
+      dialog.body.append(el("a", {class: "btn btn--outline", href: route + "?base=" + encodeURIComponent(item.project) +
         (item.take ? "&clip=" + encodeURIComponent(item.take) : ""), text: "Open project"}));
+    }
     return;
   }
   clearSelection();
@@ -921,13 +957,16 @@ $("engine-details").onclick = () => {
 };
 
 function setOptions(id, choices) {
-  if (!choices || $(id).options.length === choices.length) return;
+  if (!choices?.length || (choices.length === $(id).options.length
+      && choices.every((choice, index) => $(id).options[index].value === String(choice)))) return;
   const selected = $(id).value;
   $(id).replaceChildren(...choices.map((choice) => el("option", {value: choice, text: choice})));
-  $(id).value = selected;
+  if (choices.some(choice => String(choice) === selected)) $(id).value = selected;
 }
 
 async function loadEngine() {
+  if (loadingEngine) return;
+  loadingEngine = true;
   try {
     const status = await request("/status");
     if (!engine.prompts && status.prompts && $("prompt").value === originalPrompt) {
@@ -946,6 +985,8 @@ async function loadEngine() {
     $("engine").textContent = engine.message;
     $("engine-light").classList.remove("ready");
     controls();
+  } finally {
+    loadingEngine = false;
   }
 }
 

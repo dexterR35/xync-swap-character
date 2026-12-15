@@ -53,7 +53,7 @@ foreach ($model in $manifest) {
     if (-not (Test-Path -LiteralPath $target)) {
         $partial = "$target.partial"
         $downloaded = if (Test-Path -LiteralPath $partial) { (Get-Item -LiteralPath $partial).Length } else { 0 }
-        $required += [Math]::Max(0, $model.bytes - $downloaded)
+        $required += [Math]::Max([long]0, [long]$model.bytes - $downloaded)
     }
 }
 $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($portable))
@@ -128,7 +128,7 @@ $checked = foreach ($model in $manifest) {
         $partial = "$target.partial"
         $downloaded = if (Test-Path -LiteralPath $partial) { (Get-Item -LiteralPath $partial).Length } else { 0 }
         $targetDrive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($target))
-        if ($targetDrive.AvailableFreeSpace -lt [Math]::Max(0, $model.bytes - $downloaded) + 1GB) {
+        if ($targetDrive.AvailableFreeSpace -lt [Math]::Max([long]0, [long]$model.bytes - $downloaded) + 1GB) {
             throw "Not enough space for $target. Free more disk space and run Install.bat again."
         }
         New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null

@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 
 from aiohttp import web
-from engine import INPUT, OUTPUT, ROOT, RUNTIME
+from engine import INPUT, OUTPUT, ROOT, RUNTIME, execution_errors
 import repair_timeline as timeline
 import source_studio
 
@@ -31,6 +31,14 @@ def atomic_json(path, value):
 def project_folder(base):
     identity = timeline.digest([base["name"], base["created"], base["source"]["name"], base["mask_key"]])[:20]
     return PROJECTS / (Path(base["name"]).stem + "-" + identity)
+
+
+def belongs_to_project(record, base):
+    # Legacy exports only stored the project filename, which can be reused after deletion.
+    return (record.get("project") == base["name"]
+            and record.get("project_created", base["created"]) == base["created"]
+            and record["created"] >= base["created"]
+            and record["source"]["name"] == base["source"]["name"])
 
 
 def assets(project):
@@ -84,7 +92,7 @@ class Repairs:
         return await source_studio.create(self, request)
 
     async def list_sources(self, request):
-        items = sorted(source_studio.records(), key=lambda b: b["created"], reverse=True)
+        items = sorted(source_studio.records(available_only=True), key=lambda b: b["created"], reverse=True)
         return web.json_response(
             [
                 {"name": b["name"], "title": b["source"]["original_name"], "created": b["created"]}
@@ -98,10 +106,9 @@ class Repairs:
 
     def read(self, name):
         if source_studio.SOURCE_NAME.fullmatch(name):
-            manifest = source_studio.path_for(name).with_name("base.json")
-            if not manifest.is_file():
-                raise web.HTTPNotFound()
-            base = json.loads(manifest.read_text(encoding="utf-8"))
+            base = source_studio.available_project(name)
+            if base is None:
+                raise web.HTTPNotFound(text="This source project is missing or incomplete.")
         else:
             _, base = self.result_record(name)
         folder = project_folder(base)
@@ -142,6 +149,8 @@ class Repairs:
                 known = {c["id"] for c in project["clips"]}
                 restored = False
                 for record in published.get(base["name"], []):
+                    if not belongs_to_project(record, base):
+                        continue
                     key = record["take"]
                     if key not in known and re.fullmatch(r"[a-f0-9]{32}", key):
                         path = folder / key / "patch.mp4"
@@ -168,6 +177,17 @@ class Repairs:
                 LOG.exception("Could not recover generated clips from %s", manifest.parent.name)
 
     def public(self, base, project):
+        if parent := base.get("parent_edit"):
+            try:
+                if source_studio.SOURCE_NAME.fullmatch(parent["name"]):
+                    original = source_studio.available_project(parent["name"])
+                else:
+                    _, original = self.result_record(parent["name"])
+                available = original is not None and source_studio.matches_parent(base, original)
+            except web.HTTPNotFound:
+                available = False
+            if not available:
+                base = {key: value for key, value in base.items() if key != "parent_edit"}
         prefix = "/repairs/" + base["name"]
         current = (
             prefix + "/timeline/" + str(project["revision"])
@@ -471,11 +491,7 @@ class Repairs:
             job.pop("prompt_id", None)
             cancelled()
             if not history.get("status", {}).get("completed"):
-                errors = [
-                    d.get("exception_message", "")
-                    for kind, d in history.get("status", {}).get("messages", [])
-                    if kind == "execution_error"
-                ]
+                errors = execution_errors(history)
                 raise ValueError(errors[-1][:350] if errors else "ComfyUI could not finish this repair.")
             return history
 

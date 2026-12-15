@@ -10,7 +10,7 @@ from aiohttp import web
 from engine import INPUT
 from repair_timeline import digest, integer
 from sequence_render import render, validate
-from source_studio import path_for
+from source_studio import matches_parent, path_for
 from workflow import MAX_FRAMES, validate_settings
 
 
@@ -93,7 +93,8 @@ async def open_range(editor, base, folder, project, state, catalog, data):
                 "selection": "largest",
             }
         )
-        parent = dict(name=base["name"], start=start, end=end, cut=editor.render_key(project, state["spec"]))
+        parent = dict(name=base["name"], created=base["created"], start=start, end=end,
+                      cut=editor.render_key(project, state["spec"]))
         child = dict(
             name=name,
             created=time.time(),
@@ -120,7 +121,7 @@ async def place(editor, base, folder, project, state, data):
     # The child is an immutable frozen sequence range; lock its accepted version while pinning.
     child, child_folder, _ = editor.studio.read(name)
     parent = child.get("parent_edit") or {}
-    if parent.get("name") != base["name"]:
+    if not matches_parent(child, base):
         raise web.HTTPBadRequest(text="This mask edit belongs to another sequence.")
     async with editor.studio.lock(name):
         child, child_folder, edits = editor.studio.read(name)
@@ -171,7 +172,7 @@ async def import_clip(editor, base, folder, state, data):
     if not isinstance(child_name, str) or child_name == base["name"]:
         raise web.HTTPBadRequest(text="Choose a generated clip from a range of this sequence.")
     child, child_folder, project = editor.studio.read(child_name)
-    if child.get("parent_edit", {}).get("name") != base["name"]:
+    if not matches_parent(child, base):
         raise web.HTTPBadRequest(text="This clip belongs to a different sequence.")
     clip = next((c for c in project["clips"] if c["id"] == data.get("clip")), None)
     if not clip:

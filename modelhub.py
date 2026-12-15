@@ -20,6 +20,19 @@ CHUNK = 4 * 1024 * 1024
 HEADROOM = 1024 ** 3  # keep 1 GB free on the disk
 
 
+def partial_path(target):
+    return target.with_name(target.name + ".download")
+
+
+def remaining_bytes(entry, target):
+    size = entry.get("size") or 0
+    try:
+        offset = partial_path(target).stat().st_size
+    except FileNotFoundError:
+        return size
+    return size - offset if offset <= size else size
+
+
 class ModelHub:
     def __init__(self, models_dir, entries, target=None, present=None):
         """target(entry) -> Path to write; present(entry) -> bool. Both default to <models_dir>/<path>."""
@@ -48,7 +61,7 @@ class ModelHub:
             **state,
             "models": [{"name": Path(e["path"]).name, "size": e.get("size"), "present": e not in missing} for e in self.entries],
             "missing": len(missing),
-            "missing_bytes": sum(e.get("size") or 0 for e in missing),
+            "missing_bytes": sum(remaining_bytes(e, self._target(e)) for e in missing),
         }
 
     def start(self):
@@ -59,13 +72,18 @@ class ModelHub:
             if not todo:
                 self.state = {"state": "done", "file": None, "done": 0, "total": 0, "message": "All models are installed."}
                 return
-            need = sum(e.get("size") or 0 for e in todo)
-            free = shutil.disk_usage(self.models_dir if self.models_dir.exists() else self.models_dir.anchor).free
-            if need and free < need + HEADROOM:
-                self.state = {"state": "error", "file": None, "done": 0, "total": need,
-                              "message": f"Not enough disk space: needs {need / 1e9:.1f} GB, {free / 1e9:.1f} GB free."}
-                return
-            self.state = {"state": "downloading", "file": None, "done": 0, "total": need, "message": ""}
+            total = sum(e.get("size") or 0 for e in todo)
+            by_drive = {}
+            for entry in todo:
+                target = Path(self._target(entry)).resolve()
+                by_drive[target.anchor] = by_drive.get(target.anchor, 0) + remaining_bytes(entry, target)
+            for drive, need in by_drive.items():
+                free = shutil.disk_usage(drive).free
+                if need and free < need + HEADROOM:
+                    self.state = {"state": "error", "file": None, "done": 0, "total": total,
+                                  "message": f"Not enough disk space on {drive}. Need {(need + HEADROOM) / 1e9:.1f} GB, {free / 1e9:.1f} GB free."}
+                    return
+            self.state = {"state": "downloading", "file": None, "done": 0, "total": total, "message": ""}
             self.thread = threading.Thread(target=self._run, args=(todo,), daemon=True)
             self.thread.start()
 
@@ -86,8 +104,29 @@ class ModelHub:
 
     def _download(self, entry, target, finished):
         target.parent.mkdir(parents=True, exist_ok=True)
-        part = target.with_name(target.name + ".download")
+        part = partial_path(target)
         offset = part.stat().st_size if part.is_file() else 0
+        if entry.get("size") and offset > entry["size"]:
+            part.unlink()
+            offset = 0
+        if not offset or offset != entry.get("size"):
+            self._transfer(entry, part, finished, offset)
+        size = part.stat().st_size
+        if entry.get("size") and size != entry["size"]:
+            raise ValueError(f"{target.name}: downloaded {size} bytes, expected {entry['size']}. Try again to resume.")
+        sha = (entry.get("sha256") or "").lower()
+        if len(sha) == 64:
+            self._set(message=f"Checking {target.name}…")
+            with part.open("rb") as data:
+                digest = hashlib.file_digest(data, "sha256")
+            if digest.hexdigest() != sha:
+                part.unlink()
+                raise ValueError(f"{target.name} failed its SHA-256 check and was deleted. Try again.")
+        part.replace(target)
+        self._set(message="", done=finished + size)
+        return size
+
+    def _transfer(self, entry, part, finished, offset):
         request = urllib.request.Request(entry["url"], headers={"User-Agent": "xync-model-download"})
         if offset:
             request.add_header("Range", f"bytes={offset}-")
@@ -104,19 +143,3 @@ class ModelHub:
                     if time.monotonic() - last > 0.5:
                         self._set(done=finished + done)
                         last = time.monotonic()
-        size = part.stat().st_size
-        if entry.get("size") and size != entry["size"]:
-            raise ValueError(f"{target.name}: downloaded {size} bytes, expected {entry['size']}. Try again to resume.")
-        sha = (entry.get("sha256") or "").lower()
-        if len(sha) == 64:
-            self._set(message=f"Checking {target.name}…")
-            digest = hashlib.sha256()
-            with part.open("rb") as data:
-                while block := data.read(CHUNK):
-                    digest.update(block)
-            if digest.hexdigest() != sha:
-                part.unlink()
-                raise ValueError(f"{target.name} failed its SHA-256 check and was deleted. Try again.")
-        part.replace(target)
-        self._set(message="", done=finished + size)
-        return size

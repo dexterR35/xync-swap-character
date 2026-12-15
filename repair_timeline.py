@@ -6,7 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from workflow import PROMPT, build_workflow
+from workflow import PROMPT, build_workflow, detection_prompt
 
 FPS = 24
 COLORS = ("#4bd6a2", "#ac91ff", "#ffba62", "#54baff")
@@ -246,7 +246,7 @@ def mask_graph(base, spec, token, excerpt=None):
             prompt = prompts.setdefault(subject, f"subject_{i}")
             graph[prompt] = {
                 "class_type": "CLIPTextEncode",
-                "inputs": {"clip": ["sam", 1], "text": subject + ":16"},
+                "inputs": {"clip": ["sam", 1], "text": detection_prompt(subject)},
             }
             tracking.update(model=["sam", 0], conditioning=[prompt, 0])
             if subject != "person" and any(key.get("negative") for key in p["keys"]):

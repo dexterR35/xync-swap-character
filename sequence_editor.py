@@ -11,7 +11,7 @@ from aiohttp import web
 from engine import INPUT, ROOT
 from repair_timeline import digest, visible_segments
 from sequence_render import MAX_FRAMES, render, validate
-from source_studio import original_video
+from source_studio import matches_parent, original_video
 import sequence_masks
 
 TAKE = re.compile(r"take-([a-f0-9]{32})")
@@ -171,6 +171,8 @@ class SequenceEditor:
         parent = child["parent_edit"]
         async with self.studio.lock(parent["name"]):
             base, folder, project, state = self.load(parent["name"])
+            if not matches_parent(child, base):
+                raise web.HTTPConflict(text="The original sequence is no longer available. Your clip is saved in History.")
             cut = self.render_key(project, state["spec"])
             last = state.get("range_placement")
             if cut != parent["cut"] and last != {"child": child["name"], "cut": cut}:
